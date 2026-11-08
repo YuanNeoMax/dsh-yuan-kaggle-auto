@@ -216,6 +216,20 @@ pnpm typecheck && pnpm test && pnpm test:engine && pnpm build
 `pack-contents.test.ts` 会真的 `npm pack`，它们验证的是**装成包之后**
 还对不对 —— 那是仓库内测试看着全绿、用户装上就坏的那类问题的唯一防线。
 
+## 文档导航
+
+| 想知道 | 看哪 |
+|---|---|
+| 现在什么状态、下一步做什么 | [`docs/STATUS.md`](docs/STATUS.md) |
+| 结构长什么样、改哪里、别踩什么坑 | [`docs/ARCH.md`](docs/ARCH.md) |
+| 每个版本改了什么 | [`CHANGELOG.md`](CHANGELOG.md) |
+| 第三方组件与许可 | [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) |
+| 当初为什么这么设计（历史） | [`docs/archive/`](docs/archive/) |
+
+接手这个项目时，建议顺序是：先 `STATUS.md`（5 分钟知道在哪），
+再 `ARCH.md` 的 §4 / §5.1 / §6（引擎改动清单、四类静默失败、踩过的坑），
+然后才动代码。
+
 ## 致谢与许可
 
 本插件自身 MIT。

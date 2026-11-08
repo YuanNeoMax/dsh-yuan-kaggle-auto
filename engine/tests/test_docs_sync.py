@@ -40,6 +40,8 @@ PKG = ROOT.parent          # 包根（engine/ 的上一级）
 TOOLS_TS = PKG / "src" / "tools.ts"
 README = PKG / "README.md"
 ARCH = PKG / "docs" / "ARCH.md"
+STATUS = PKG / "docs" / "STATUS.md"
+ARCHIVE_INDEX = PKG / "docs" / "archive" / "README.md"
 CHANGELOG = PKG / "CHANGELOG.md"
 
 print("=== 1) 从源码取实际注册的工具名 ===")
@@ -123,6 +125,34 @@ print("\n=== 8) ARCH.md 记录了新增的坑 ===")
 if arch:
     for key in ("meta.json", "面板与工具的代码路径是两条", "here-string"):
         mark(f"ARCH 记录坑：{key}", key in arch)
+
+print("\n=== 9) 交接文档齐备（新会话能自己找到路）===")
+# 一份"读了 5 分钟就知道在哪"的现状快照，与 ARCH（结构）分工不同。
+# 缺了它，接手的人只能靠读 500 行 git log 重建上下文。
+status = STATUS.read_text(encoding="utf-8") if STATUS.exists() else ""
+mark("docs/STATUS.md 存在", bool(status))
+if status:
+    for key in ("现状", "已知未做", "接手建议", "最容易踩的坑"):
+        mark(f"STATUS 含「{key}」", key in status)
+    # 交接文档必须写清"什么还没做"，否则接手的人会重复劳动或踩空
+    mark("STATUS 写明 npm publish 未执行", "npm publish" in status)
+    mark("STATUS 写明真实比赛未跑", "真实比赛" in status)
+    # 数字要能核对：写错的版本号比没写更误导
+    pkg_json = (PKG / "package.json").read_text(encoding="utf-8")
+    import json as _json
+    version = _json.loads(pkg_json)["version"]
+    mark(f"STATUS 的版本号与实际一致（{version}）", version in status)
+
+print("\n=== 10) README 有文档导航，归档有索引 ===")
+if readme:
+    # 没有导航时，新会话不知道 docs/ 里有什么 —— 尤其 archive/ 容易被误读为当前计划
+    for target in ("docs/STATUS.md", "docs/ARCH.md", "docs/archive/"):
+        mark(f"README 导航指向 {target}", target in readme)
+archive_idx = ARCHIVE_INDEX.read_text(encoding="utf-8") if ARCHIVE_INDEX.exists() else ""
+mark("docs/archive/README.md 存在", bool(archive_idx))
+if archive_idx:
+    mark("归档索引说明「为什么归档」", "为什么归档" in archive_idx)
+    mark("归档索引区分了「当前文档」与「历史」", "与当前文档的关系" in archive_idx)
 
 print("\n=== 汇总 ===")
 bad = [n for n, ok, _ in results if not ok]

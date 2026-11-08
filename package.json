@@ -43,6 +43,8 @@
     "README.md",
     "CHANGELOG.md",
     "THIRD_PARTY_NOTICES.md",
+    "docs/ARCH.md",
+    "docs/STATUS.md",
     "LICENSE"
   ],
   "os": [

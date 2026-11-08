@@ -63,3 +63,6 @@ _local-engine-copy/
 # 真实比赛数据下载产物（prepare 会落到 engine/ 根）
 engine/*.zip
 engine/*.csv
+
+# 临时测试日志
+.engine-test.*
