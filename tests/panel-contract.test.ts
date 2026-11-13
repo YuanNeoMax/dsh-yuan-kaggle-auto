@@ -27,11 +27,23 @@ describe('panel: every setting is rendered', () => {
   it('never leaves the reader staring at a spinner that has no reason to stop', () => {
     // probing 的判据是「status === undefined 且没有 error」：一个静默
     // return 的取数分支会让头部永远停在「探测中」。取数失败必须留下痕迹。
-    for (const fn of ['load', 'refreshStatus', 'queryLeaderboard']) {
+    //
+    // 2026-11-14 修正：这条原来用固定 1200 字符的窗口切取数函数，窗口会越过
+    // 函数边界读进下一个函数 —— load() 自己从不碰 ctx.fetch，它靠的是
+    // describe() 的 try/catch，但它那条断言能通过，只因为窗口里恰好有
+    // refreshStatus 的 `if (!ctx.fetch)`。改成按函数边界切，并对两个分支都认。
+    const bodyOf = (fn: string) => {
       const at = panel.indexOf('const ' + fn + ' = React.useCallback')
       expect(at, 'missing ' + fn).toBeGreaterThan(0)
-      const body = panel.slice(at, at + 1200)
-      expect(body, fn + ' has no fetch guard').toContain('ctx.fetch')
+      // 从当前这个 useCallback 之后找下一个，否则会落在声明行自己身上。
+      const afterHead = panel.indexOf('React.useCallback', at) + 1
+      const next = panel.indexOf('React.useCallback', afterHead)
+      return panel.slice(at, next === -1 ? undefined : next)
+    }
+    for (const fn of ['load', 'refreshStatus', 'queryLeaderboard']) {
+      const body = bodyOf(fn)
+      const guarded = body.includes('ctx.fetch') || /catch \(cause\) \{[\s\S]*setError\(/.test(body)
+      expect(guarded, fn + ' has neither a fetch guard nor a catch that reports').toBe(true)
     }
     expect(panel).toContain('宿主未提供 fetch')
   })
@@ -310,3 +322,73 @@ describe('panel: one job at a time', () => {
     expect(calls).toBeGreaterThanOrEqual(2)
   })
 })
+describe('panel: motion is state, and it leaves when the state does', () => {
+  it('only moves what the reader just caused', () => {
+    const css = panel.slice(panel.indexOf('const panelCss'), panel.indexOf('function Section'))
+    // Three entering animations, each tied to something the reader did:
+    // opening a group, a job starting, the save bar appearing.
+    expect(css).toContain('@keyframes ykg-reveal')
+    expect(css).toContain('@keyframes ykg-save-in')
+    expect(css).toContain('[data-ykg-group][open] > [data-ykg-group-body]{animation:ykg-reveal')
+    expect(css).toContain('[data-ykg-save]{animation:ykg-save-in')
+    // A card that lifts on hover must not lift when it cannot be pressed.
+    expect(css).toContain('[data-ykg-card]:not(:disabled):hover')
+    expect(panel).toContain('data-ykg-card')
+    expect(panel).toContain('data-ykg-group-body')
+  })
+
+  it('turns every one of them off when the reader asked for less motion', () => {
+    const css = panel.slice(panel.indexOf('const panelCss'), panel.indexOf('function Section'))
+    const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'))
+    for (const rule of ['data-ykg-card', 'data-ykg-save', 'data-ykg-group-body', 'data-ykg-progress', 'data-ykg-live']) {
+      expect(reduced).toContain('[' + rule + ']')
+    }
+  })
+
+  it('gives the running dot a size, because an empty span is 0x0', () => {
+    const dot = panel.slice(panel.indexOf('data-ykg-live className='))
+    const tag = dot.slice(0, dot.indexOf('/>'))
+    expect(tag).toMatch(/\bw-1\.5\b/)
+    expect(tag).toMatch(/\bh-1\.5\b/)
+  })
+})
+describe('panel: a poll that gave up says so', () => {
+  it('does not fall out of the loop without a word', () => {
+    // 2400 ticks is 20 minutes. Leaving the loop silently cleared the spinner
+    // and stopped the log, so the reader saw "nothing is happening" while the
+    // job kept running on the host.
+    expect(panel).toContain('let settled = false')
+    expect(panel).toContain('if (!settled && mountedRef.current)')
+    expect(panel).toContain('20 分钟仍未结束')
+  })
+
+  it('explains a cancel that could not be sent instead of doing nothing', () => {
+    const cancel = panel.slice(panel.indexOf('const cancel = React.useCallback'), panel.indexOf('const runJob = React.useCallback'))
+    expect(cancel).toContain('任务 id 还没拿到')
+    expect(cancel).toContain('宿主未提供 fetch，无法取消')
+  })
+})
+
+describe('panel: a host RPC that rejects is reported, not swallowed', () => {
+  // describe() / mutate() 是宿主 RPC：失败时可能 reject 而不是回 {ok:false}。
+  // 一个没有 catch 的 await 会变成未处理的 rejection —— 面板停在默认值上，
+  // 屏幕上没有原因，而「保存」还在把默认值当用户配置写回去。
+  const between = (start: string, end: string) => {
+    const from = panel.indexOf(start)
+    const to = panel.indexOf(end, from + 1)
+    return from === -1 || to === -1 ? '' : panel.slice(from, to)
+  }
+
+  it('catches a rejected describe() and says what happened', () => {
+    const body = between('const load = React.useCallback', 'const refreshStatus = React.useCallback')
+    expect(body).toContain('try {')
+    expect(body).toMatch(/catch \(cause\) \{[\s\S]*setError\(/)
+  })
+
+  it('catches a rejected mutate() so a failed save does not look like a no-op', () => {
+    const body = between('const save = React.useCallback', 'const revert = React.useCallback')
+    expect(body).toContain('try {')
+    expect(body).toMatch(/catch \(cause\) \{[\s\S]*setError\(/)
+  })
+})
+

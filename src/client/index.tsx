@@ -281,12 +281,26 @@ const panelCss = [
   '[data-ykg-group] > summary::-webkit-details-marker{display:none}',
   '[data-ykg-chevron]{transition:transform .18s ease}',
   '[data-ykg-group][open] > summary [data-ykg-chevron]{transform:rotate(90deg)}',
+  // 抬一像素的悬停：比换背景色更能说明「整块都可以点」，而卡片本身就是按钮，
+  // 所以 :disabled 时必须什么都不做 —— 抬起来却点不动是最糟的反馈。
+  '[data-ykg-card]{transition:transform .16s ease,background-color .16s ease,border-color .16s ease}',
+  '[data-ykg-card]:not(:disabled):hover{transform:translateY(-1px)}',
+  '[data-ykg-card]:not(:disabled):active{transform:none}',
+  '[data-ykg-save]{animation:ykg-save-in .18s ease-out}',
+  '@keyframes ykg-save-in{0%{opacity:0;transform:translateY(6px)}100%{opacity:1;transform:none}}',
+  '[data-ykg-group][open] > [data-ykg-group-body]{animation:ykg-reveal .18s ease-out}',
+  '@keyframes ykg-reveal{0%{opacity:0;transform:translateY(-2px)}100%{opacity:1;transform:none}}',
+  // 日志区自己滚，默认的粗滚动条会在 2px 边框里挤成一团。
+  '[data-ykg-log]{scrollbar-width:thin;scrollbar-color:var(--dsw-elevation-stroke-color) transparent}',
   '[data-ykg-progress]{animation:ykg-slide 1.35s ease-in-out infinite}',
   '@keyframes ykg-slide{0%{transform:translateX(-110%)}100%{transform:translateX(320%)}}',
   '[data-ykg-live]{animation:ykg-pulse 1.25s ease-in-out infinite}',
   '@keyframes ykg-pulse{0%,100%{opacity:1}50%{opacity:.25}}',
   '@media (prefers-reduced-motion: reduce){',
   '  [data-ykg-chevron]{transition:none}',
+  '  [data-ykg-card]{transition:none}',
+  '  [data-ykg-card]:not(:disabled):hover{transform:none}',
+  '  [data-ykg-save],[data-ykg-group][open] > [data-ykg-group-body]{animation:none}',
   '  [data-ykg-progress]{animation:none;transform:none;width:38%}',
   '  [data-ykg-live]{animation:none;opacity:1}',
   '}',
@@ -338,7 +352,16 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
   }, [])
 
   const load = React.useCallback(async () => {
-    const result = await ctx.remote?.settings.describe()
+    // describe() 走的是宿主 RPC，网络/序列化失败时是 reject 而不是 {ok:false}。
+    // 没有这层 catch 时它变成一条未处理的 rejection：面板停在 DEFAULTS、
+    // 保存按钮把默认值当用户配置写回去的路径都还在，而屏幕上没有任何原因。
+    let result: Awaited<ReturnType<NonNullable<typeof ctx.remote>['settings']['describe']>> | undefined
+    try {
+      result = await ctx.remote?.settings.describe()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+      return
+    }
     if (!result || !result.ok) {
       setError(result?.error?.message ?? '读取设置失败')
       return
@@ -389,7 +412,13 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
     const settings = settingsFromDraft(draft)
     const ops: Array<{ op: 'set'; path: string[]; value: unknown }> = []
     for (const field of FIELD_ORDER) ops.push({ op: 'set', path: [field.key], value: settings[field.key] })
-    const result = await ctx.remote?.settings.mutate(ENTRY_ID, ops, revision)
+    let result: Awaited<ReturnType<NonNullable<typeof ctx.remote>['settings']['mutate']>> | undefined
+    try {
+      result = await ctx.remote?.settings.mutate(ENTRY_ID, ops, revision)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+      return
+    }
     if (!result || !result.ok) {
       setError(result?.error?.message ?? '保存失败')
       return
@@ -413,7 +442,16 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
 
   const cancel = React.useCallback(async () => {
     const id = jobRef.current
-    if (!id || !ctx.fetch) return
+    // 静默 return 在这里意味着「点了取消，什么都没发生，也没有解释」：
+    // 任务刚启动的那几百毫秒里 jobRef 还是空的，按钮却已经可以点了。
+    if (!id) {
+      setError('任务 id 还没拿到（刚启动的那一瞬间），稍后再点一次「取消任务」。')
+      return
+    }
+    if (!ctx.fetch) {
+      setError('宿主未提供 fetch，无法取消')
+      return
+    }
     try {
       await ctx.fetch(BASE + '/job/cancel', {
         method: 'POST',
@@ -462,6 +500,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
         // without hammering the host; the cap is generous because venv creation
         // legitimately takes minutes.
         let offset = 0
+        let settled = false
         for (let tick = 0; tick < 2400; tick += 1) {
           await new Promise((resolve) => setTimeout(resolve, 500))
           if (!mountedRef.current) return
@@ -477,10 +516,16 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
             setLog((previous) => [...previous, ...incoming].slice(-400))
           }
           if (payload.done) {
+            settled = true
             flash(payload.succeeded === false ? '任务未通过' : '任务完成')
             void refreshStatus()
             break
           }
+        }
+        // 循环用尽却没有 done：以前这里什么都不说，转圈消失、日志停住，
+        // 读者只知道「没动静了」，不知道任务还在宿主上跑。
+        if (!settled && mountedRef.current) {
+          setError('已经轮询 20 分钟仍未结束；任务可能还在宿主上运行，可以重新打开面板查看日志，或点「取消任务」。')
         }
       } catch (cause) {
         if (mountedRef.current) setError(cause instanceof Error ? cause.message : String(cause))
@@ -740,7 +785,11 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
           <section className="px-4 py-4">
             <div className="flex items-center gap-2 mb-2 flex-wrap">
               <span className="text-sm text-label font-medium">日志</span>
-              {busy !== '' && <span data-ykg-live className="shrink-0 rounded-full bg-[var(--dsw-alias-button-primary-fill)]" aria-hidden="true" />}
+              {/*
+              宽度必须显式给：空 span 在 inline 布局里是 0×0，
+              动画再怎么脉动也是一颗看不见的点。
+            */}
+            {busy !== '' && <span data-ykg-live className="shrink-0 w-1.5 h-1.5 rounded-full bg-[var(--dsw-alias-button-primary-fill)]" aria-hidden="true" />}
               <span className="text-muted text-xs min-w-0" aria-live="polite">
                 {busy !== '' ? '运行中' : notice}
               </span>
@@ -918,6 +967,7 @@ function ActionCard(props: {
   return (
     <button
       type="button"
+      data-ykg-card
       onClick={props.onClick}
       disabled={props.disabled}
       aria-busy={props.busy}
@@ -1017,19 +1067,21 @@ function FieldGroup(props: {
         半句（"改动会立刻用于下…"），而这类说明恰恰是"改了之后会发生什么"，
         半句比没有更容易读错。展开后在字段上方完整给一行。
       */}
-      <p className="mb-2 text-xs text-muted break-words">{props.note}</p>
-      <div className="grid grid-cols-1 gap-3 pb-3 pt-1 @[34rem]:grid-cols-2">
-        {props.fields.map((field) => (
-          <Field
-            key={field.key}
-            label={field.label}
-            hint={field.hint}
-            kind={field.kind}
-            value={props.draft[field.key] ?? (field.kind === 'bool' ? false : '')}
-            disabled={props.disabled}
-            onChange={(value) => props.onChange(field.key, value)}
-          />
-        ))}
+      <div data-ykg-group-body>
+        <p className="mb-2 text-xs text-muted break-words">{props.note}</p>
+        <div className="grid grid-cols-1 gap-3 pb-3 pt-1 @[34rem]:grid-cols-2">
+          {props.fields.map((field) => (
+            <Field
+              key={field.key}
+              label={field.label}
+              hint={field.hint}
+              kind={field.kind}
+              value={props.draft[field.key] ?? (field.kind === 'bool' ? false : '')}
+              disabled={props.disabled}
+              onChange={(value) => props.onChange(field.key, value)}
+            />
+          ))}
+        </div>
       </div>
     </details>
   )

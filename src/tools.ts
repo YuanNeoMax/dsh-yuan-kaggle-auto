@@ -495,7 +495,9 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
       }
       if (target === 'llm' || target === 'both') {
         payload.llm = llm ?? { ok: false }
-        if (!llm?.ready) {
+        // doctor 报的键是 usable（llm_info 里没有 ready）——
+        // 判 ready 会让这条提示恒出现，包括 LLM 明明可用的时候。
+        if (llm?.usable !== true) {
           payload.llmHint =
             '迭代需要 LLM。默认会自动复用 DSH 已配置的通道；也可在设置里填 base URL / model / key。' +
             'baseline、write-sub、submit 不依赖 LLM，可以先跑。'
@@ -1025,12 +1027,16 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
       const gate = submitGate(deps.settings(), { confirm: args.confirm })
       if (!gate.willSubmit) {
         // Withholding `--yes` silently would read like a successful delete: the
-        // engine still prints the list it *would* remove.
+        // engine still prints the list it *would* remove. So run that preview
+        // for real and hand back the same `preview` field the deleting path
+        // returns — the caller should not have to read a different shape
+        // depending on which branch it landed in.
+        const preview = await invoke(deps, ['prune', String(args.slug ?? ''), '--dry-run'])
         return result({
           ok: true,
           dryRun: true,
-          deleted: false,
           reason: gate.withheldReason,
+          preview,
           hint: '这次只列了清单。要真删，传 dryRun:false 且 confirm:true。',
         })
       }

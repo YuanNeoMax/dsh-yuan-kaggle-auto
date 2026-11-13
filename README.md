@@ -11,11 +11,11 @@ LLM 迭代特征工程、融合、校验、提交、读回真实榜分。
 
 一个 **DSH 插件 + 内置 Python 引擎**的组合：
 
-- **插件层**（TypeScript）：配置面板、23 个 `kaggle_*` 工具、状态探测、一键安装可选组件、HTTP 路由。
+- **插件层**（TypeScript）：配置面板、26 个 `kaggle_*` 工具、状态探测、一键安装可选组件、HTTP 路由。
 - **引擎层**（Python，随包分发）：真正干活的确定性流水线 —— 数据下载与切分、特征编码、交叉验证、LLM 候选生成与择优、融合、提交闭环。
 
 两层分开是有意的：建模与 Kaggle 语义留在 Python（那里有完整的行为测试），
-插件只负责装配与暴露。所以引擎的 66 项回归测试在插件包装之后依然有效。
+插件只负责装配与暴露。所以引擎的 86 项回归测试在插件包装之后依然有效。
 
 ## 它解决什么
 
@@ -114,6 +114,55 @@ AI 内部会调 `kaggle_run`，它按
 | 候选代码沙箱 | 开 | 仅 Windows 生效 |
 | skill 桥接目录 | 留空 | 可选；留空即禁用，核心流程不受影响 |
 
+## 引擎里值得单独说的几件事
+
+下面这些不是"顺手加的功能"，每一个都对应一次实测踩过的坑。详细来历见 `docs/AUDIT-FIXES.md`。
+
+- **结构禁写**：候选代码在 `build_features` 阶段拿不到标签 —— target 在执行前就被剥掉，
+  `valid` 帧里没有这一列。所以"不小心在验证集上 fit"不是靠审查发现的，是写法上做不到。
+- **提交溯源（provenance）**：每次写出 submission 都记下特征指纹与节点 id；
+  提交前比对 sha256 前 16 位，文件被改过或节点对不上就拒绝提交。
+- **自适应超时（timebudget）**：以 baseline 实测耗时为锚乘 8，fold 数再乘一次，
+  但没有实测时才叠规模因子 —— 同一因素算两次会让超时形同虚设。
+- **数据概览（dataoverview）**：列类型、缺失率、取值分布进 prompt，比让模型自己猜列语义准；
+  列名与样本值来自数据集（外部文本），进 prompt 前包进带随机后缀的隔离块。
+- **切分指纹**：切分参数与行索引一起哈希，`baseline` 与 `write-sub` 用的是否同一份切分可以核对。
+- **多列输出型提交**：`sample_submission` 有多列时按列展开预测，而不是硬塞单列。
+- **融合相关性过滤 + 验收门**：候选相关性全部 > 0.90 时直接放弃融合；
+  融合分数不敌最优单模就删掉产物，不留一个"看起来融合过了"的文件。
+- **行数契约**：候选返回的行数必须与输入对齐，否则判定为结构性错误而不是"预测不准"。
+- **AppContainer 文件隔离 / Job Object 资源限制**：Windows 上先 Python 层守卫，
+  再用 Job Object 限内存与 CPU，最后用 AppContainer 做原生文件隔离；不可用时**拒绝降级**。
+
+### 引擎模块
+
+```
+engine/kauto/
+  cli.py          子命令入口（22 个子命令）与各步骤编排
+  kapi.py         Kaggle 语义：状态、提交直连、slug 与节点 id 校验
+  prep.py         下载、切分（随机/分层/时间/按组）、schema 推断
+  model.py        特征矩阵构建、LightGBM 基线、K 折 CV、submission 生成
+  iter.py         LLM 树搜索：起草、改进、调试、择优、停滞换方向
+  blend.py        多候选融合：相关性过滤、贪心权重、验收门
+  submit.py       提交闭环：截止检查、溯源比对、官方规则、收据
+  subcheck.py     submission 自检：结构层 + 官方规则层
+  skillbridge.py  可选：调用 kaggle-skill 做解法检索与台账
+  manifest.py     运行环境快照与代码指纹
+  journal.py      节点日志（并行安全）
+  archive.py      节点归档与回退（只增不删）
+  storage.py      抗静默损坏的写盘（tmp + fsync + 回读比对）
+  timebudget.py   候选超时估算
+  dataoverview.py 数据概览（进 prompt 前隔离）
+  quarantine.py   外部文本隔离块（随机后缀边界 + 中和自带标记）
+  leakcheck.py    12 条静态泄漏审查
+  llm.py          LLM 通道解析（DSH 网关 / our-free-model / 凭据文件 / ollama）
+  llmio.py        流式调用、重试、代码块提取
+  _runner.py      候选执行：三层隔离、环境变量白名单
+  appcontainer.py Windows AppContainer 原生隔离
+  winjob.py       Job Object 资源限制
+  ofm.py          our-free-model 转发探测
+  runtime.py      线程数等运行时环境
+```
 ## 提交为什么需要两次确认
 
 提交会消耗当日配额，且有的比赛**提交失败也扣次数**。所以留出两道门：
@@ -180,9 +229,9 @@ AI 内部会调 `kaggle_run`，它按
 ```bash
 pnpm install
 pnpm typecheck        # tsc
-pnpm test             # vitest（TS 层，231 项）
-pnpm test:engine      # 引擎 Python 回归（76 项）
-pnpm build            # lib/index.js + lib/client.js
+pnpm test             # vitest（TS 层，340 项）
+pnpm test:engine      # 引擎 Python 回归（86 项）
+pnpm build            # lib/index.js + lib/client.js + lib/types/*.d.ts
 pnpm smoke            # 用真实引擎跑 doctor + list
 ```
 

@@ -167,6 +167,16 @@ describe('readStatus', () => {
     expect(String(llm.fix)).toMatch(/baseline|不需要/)
   })
 
+  it('leaves the LLM row out entirely when nobody probed it', async () => {
+    // 宿主从来没有传 llm（只有 ego），而旧实现把「没探测」报成 warn，
+    // 于是这一行永远是「未探测」且永远算进「N 项要处理」。
+    // 一条永远不知道答案的行不是提示，是噪音。
+    const settings = settingsFor({ venvDir: join(work, 'venv'), workRoot: join(work, 'work') })
+    const status = await readStatus(settings, pathsFor(settings), { ego: { available: true } })
+    expect(byId(status.items, 'llm')).toBeUndefined()
+    expect(status.items.some((item) => item.level === 'warn' && String(item.detail).includes('未探测'))).toBe(false)
+  })
+
   it('reflects the ego probe it is given', async () => {
     const settings = settingsFor({ venvDir: join(work, 'venv'), workRoot: join(work, 'work') })
     const absent = await readStatus(settings, pathsFor(settings), { ego: { available: false } })

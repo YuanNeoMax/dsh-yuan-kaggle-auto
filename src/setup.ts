@@ -336,15 +336,22 @@ export async function readStatus(
     detail: kaggleCreds.detail,
     fix: kaggleCreds.present ? undefined : '在 Kaggle 账号设置里生成 API Token，或执行 kaggle auth login',
   })
-  items.push({
-    id: 'llm',
-    label: 'LLM 通道',
-    level: probes.llm?.available ? 'ok' : 'warn',
-    detail: probes.llm?.detail ?? '未探测',
-    fix: probes.llm?.available
-      ? undefined
-      : '迭代功能需要 LLM；baseline / write-sub / submit 不需要，可先跑这些',
-  })
+  // 只在宿主真的探测过时才出这一行。之前是 `probes.llm?.available ? 'ok' : 'warn'`，
+  // 而 apply() 从来没传过 llm —— 于是这一行永远是 warn「未探测」，
+  // 面板的「N 项要处理」永远归不了零，真正的阻塞项反而被这条非问题挤下去。
+  // 要判断 LLM 能不能用，有 kaggle_doctor（它会真的去探网关）；
+  // 一条永远不知道答案的行不是提示，是噪音。
+  if (probes.llm) {
+    items.push({
+      id: 'llm',
+      label: 'LLM 通道',
+      level: probes.llm.available ? 'ok' : 'warn',
+      detail: probes.llm.detail ?? '未探测',
+      fix: probes.llm.available
+        ? undefined
+        : '迭代功能需要 LLM；baseline / write-sub / submit 不需要，可先跑这些',
+    })
+  }
 
   items.push({
     id: 'ego',

@@ -87,12 +87,12 @@ AppContainer 那条路径另外补了 `environment_block()` —— `CreateProces
 ```bash
 cd D:/mumu/dsh-yuan-kaggle-auto
 npx tsc -p tsconfig.json --noEmit        # 类型
-npx vitest run                           # 26 文件 / 319 项
+npx vitest run                           # 29 文件 / 340 项
 PYTHONIOENCODING=utf-8 <venv>/python.exe engine/run_all_tests.py   # 引擎 86 项
 npm run build                            # lib/*.js + lib/types/*.d.ts
 ```
 
-本轮实测：类型 clean、vitest **319 项全通过**（26 文件）、引擎 **86 项全绿**（81 PASS + 5 SKIP，末次 2026-11-14）、构建产出 `lib/index.js` 114.64 kB 与 `lib/client.js` 53.86 kB 加 17 个 `.d.ts`、`npm pack --dry-run` **152 文件**（原 417）且 `engine/work/` 零条目。数字随每一轮自审更新，看最新一段为准。
+本轮实测：类型 clean、vitest **338 项全通过**（29 文件）、引擎 **86 项全绿**（81 PASS + 5 SKIP，末次 2026-11-14）、构建产出 `lib/index.js` 114.85 kB 与 `lib/client.js` 55.42 kB 加 15 个 `.d.ts`、`npm pack --dry-run` **152 文件**（原 417）且 `engine/work/` 零条目。数字随每一轮自审更新，看最新一段为准。
 
 ---
 
@@ -281,3 +281,68 @@ R9 的两处与 R10 的一处，失败点都在**全量重训之后**（digit-re
 `if (!ctx.fetch) return` 读起来像防御性编程，实际效果是**把一个稳定的错误状态伪装成加载中**。
 用户看到的是一个永远转的圈，而真正的信息（这台宿主没给面板 fetch）在任何地方都没有出现。
 取数函数里的三条出口都必须有人负责：成功 → 更新状态，失败 → 留下文字，不可能 → 也说清楚是哪一条不可能。
+---
+
+## 第六轮自审（同日，一条永远不知道答案的行）
+
+| # | 问题 | 位置 | 修法 |
+|---|---|---|---|
+| R41 | `readStatus` 无条件 push 一行 `id: 'llm'`，而唯一调用方从不传 `llm` → 这一行永远 `warn` + `detail: '未探测'` + 恒有 `fix`；面板 `blockedCount` 因此永远 ≥1，头部永远「N 项待处理」，`LEVEL_ORDER` 还把它排在真正的 `missing` 上面 | `src/setup.ts` / `tests/setup-status.test.ts` | 整段包进 `if (probes.llm)`；没人探测就根本不出现这一行。新增测试断言「不传 llm 时没有这一行」且「没有任何 level=warn 且 detail 含未探测的行」 |
+| R42 | `kaggle_connect` 判 `llm?.ready`，而 `llm_info` 只返回 `usable` —— 提示恒出现，包括 LLM 明明可用时（这与 ROADMAP 第 27 轮「所有 LLM 调用恒失败」是同一个错：猜字段名） | `src/tools.ts` | 改判 `llm?.usable !== true`；`kaggle?.ok` 不动（`kapi.creds()` 两个键都给） |
+| R43 | `kaggle_prune` 两条出口形状不同：withheld 分支回 `deleted: false` 且**不跑**预览，真删分支回 `preview` 且**没有** `deleted`；而 `deleted` 的取值曾是 `run.ok`（退出码 0）——「本来没可删的」也是 0 | `src/tools.ts` / `tests/prune-tool.test.ts` | withheld 分支先跑一次 `--dry-run` 拿 `preview`；删掉 `deleted` 这个字段（`removed` 才是真的）。新建工具级测试，4 组断言 |
+| R44 | 面板轮询到 2400 次（20 分钟）用尽时什么都不说：`finally` 清 busy、日志停住，读者只看见「没动静了」，而任务可能仍在宿主上跑 | `src/client/index.tsx` / `tests/panel-contract.test.ts` | 循环前 `let settled = false`，`payload.done` 分支置 true；循环后 `if (!settled && mountedRef.current) setError('已经轮询 20 分钟仍未结束…')` |
+| R45 | 「取消任务」在 `jobRef.current` 还是空串时（任务刚启动的几百毫秒）静默 `return` —— 按钮可点，点下去毫无反应也无解释 | `src/client/index.tsx` | 拆成两条出口：没有 id → 说明「任务 id 还没拿到，稍后再点一次」；没有 fetch → 说明「宿主未提供 fetch，无法取消」 |
+| R46 | 面板的动效层只有两处诱捕器（进度条扫光、日志脉冲点），卡片与分组展开全是硬切；且那个脉冲点是一个**空 span**，inline 布局下 0×0，动画在跑但屏幕上什么都不动 | `src/client/index.tsx` / `tests/panel-contract.test.ts` | 加 `[data-ykg-card]` 抬起/落下、`[data-ykg-save]` 入场、`[data-ykg-group-body]` 揭示三组过渡 + keyframes；脉冲点补 `w-1.5 h-1.5`；reduced-motion 段补齐五个钩子；契约测试断言「脉冲点必须带尺寸」 |
+| R47 | `kaggle_prune` 与 `kaggle_submit` 是仅有的两个**会改变外部状态或删东西**的工具，却零工具级测试覆盖（只有引擎侧 `test_prune_summary.py` 覆盖 CLI 输出） | `tests/prune-tool.test.ts`（新）/ `tests/submit-tool.test.ts`（新） | `vi.mock('../src/runner.ts')` + `registerTools` 捕获真定义 + 直接调 `execute`。断言三种入参都不得出现 `--yes`、`confirm: 'true'`（字符串）在 execute 之前就被 schema 拒、`message` 会被 trim、exit 4 翻成 `competition_closed` |
+| R48 | README 的数字全部过期：`23 个 kaggle_* 工具`（实际 26）、`86 项回归测试`、`vitest 231 项`、`引擎 76 项` | `README.md` | 逐个改成实测值（26 / 86 / 338 / 86），`pnpm build` 行补 `+ lib/types/*.d.ts` |
+
+### R41：一条永远不知道答案的行，比没有这一行更糟
+
+`level: probes.llm?.available ? 'ok' : 'warn'` 这行代码单独看没问题。问题在调用方：
+`readStatus(settings(), paths(), { ego: { available: egoAvailable } })` 从来不传 `llm`。
+于是这一行永远走 else、永远 `warn`、`fix` 恒存在，而面板把 `blockedCount` 直接显示在头部。
+读者看到的是一条具体到有修复建议的警告，内容是「未探测」—— 他没有办法让这条警告消失，因为让警告消失的唯一办法是让某个从未被调用的探测跑起来。
+判断标准很简单：**这一行有没有可能在某次真实调用之后变成 `ok`**。如果没有，它就不该被 push。
+同样的判断已经用在 skill-bridge 那一行（`level: 'ok'` 恒亮，因为它不是阻塞项）。
+
+### R43：「调用过」与「删掉了」在返回值里必须有区别
+
+`deleted: run.ok` 是这一轮里最像正确的错误写法。`run.ok` 的语义是「命令退出码为 0」，
+而 `prune` 在没有任何可删目录时同样退出 0 —— 于是「什么都没删」被报成「删了」。
+改法是让引擎自己说：`cmd_prune` 的三条出口各返回一份结构化摘要，`removed` / `freed_bytes` / `failed` 都是真实计数。
+工具层从此不需要推断，只需要转发。**一个字段的值如果要靠退出码推出来，那它就不该存在于工具层。**
+
+### R46：看不见的动画与看得见的动画一样糟
+
+`<span data-ykg-live className="shrink-0 rounded-full bg-[...]" />` 是一个空元素。
+inline 布局里空元素的尺寸由内容决定，而这它里面什么都没有 —— 0×0。
+CSS 里的 `animation: ykg-pulse` 一直在跑，屏幕上没有任何东西在闪。
+契约测试因此不只断言「有这个钩子」，还断言「这个钩子的 tag 上有 w-/h- 尺寸」。
+**给动画元素写样式时，先确认它有面积。**
+
+| R49 | `engine/tests/test_readme_sync.py` **从来没跑过**：它读 `Path("README.md")`，而 `run_all_tests` 的 cwd 是 `engine/` —— 那里没有 README.md，`needs_file` 直接 SKIP（exit 77）。一 SKIP 就是几个月，期间 8 项关键能力与 24 个模块一个都没被检查 | `engine/tests/test_readme_sync.py` | 从仓库根定位 README（`engine/` 的上一级），找不到才 SKIP；模块清单改成用 `engine/kauto/*.py` 的真实文件名去 README 里找（原来反着解析 README 的目录树，而 README 里根本没有那个目录树）；引擎测试数直接与 `run_all_tests.py` 的注册数比对。跑出来立刻抓到 8 项能力缺 + 24 个模块全缺 |
+| R50 | README 的**数字**没人校验：`test_docs_sync.py` 只验证「写了一个数字」，不验证那个数字等于实际。实测三处同时过期（23 工具 / 66 项 / 231 项），全被绿着放过 | `tests/readme-claims.test.ts`（新）/ `README.md` | TS 侧断言三处计数：工具数 = `src/tools.ts` 的 `name:` 条数、引擎测试数 = `run_all_tests.py` 的注册数、vitest 数存在且量级合理（核对它要再跑一遍 vitest）。工具名双向覆盖仍由 `test_docs_sync.py` 负责，不重复。README 另补「引擎里值得单独说的几件事」与「引擎模块」两节 |
+
+### R49：SKIP 的测试等于不存在的测试
+
+`needs_file("README.md", "插件包不带用户工作区的 README")` 这句设计得很合理 —— 插件包只分发 `engine/`，那里确实没有 README。
+问题是它把「布局差异」当成 SKIP 处理，而**这个差异在本仓库永远成立**：`run_all_tests` 的 cwd 固定是 `engine/`。
+于是这条检查每天绿着，实际一次都没执行过，README 里的数字就在这段绿灯里烂掉了（23 工具 / 66 项 / 231 项）。
+判断标准：一个测试如果按当前仓库布局**永远**走 SKIP 分支，那它不是「宽松」，是「没有」。
+修法是让它在两种布局下都能找到目标：仓库里找仓库根的 README，插件包里找不到才跳过；并且 SKIP 时把原因打出来，让它至少可见。
+| R51 | `load()` 对 `ctx.remote?.settings.describe()` 没有任何 catch：宿主 RPC reject 时它是一条未处理的 rejection，面板停在 `DEFAULTS`、屏幕上没有原因，而「保存」还能把默认值当用户配置写回去 | `src/client/index.tsx` | 加 try/catch，把 `cause` 写进 `setError`（与 `refreshStatus` / `runJob` 同一形态）。契约测试断言 load 必须有一条会 `setError` 的 catch |
+| R52 | `save()` 同样没有 catch：`settings.mutate()` reject 时保存看起来什么都没发生（按钮回到可用、没有任何提示） | `src/client/index.tsx` | 同上；契约测试按函数边界切出 `save` 并断言 catch 存在 |
+| R53 | 面板契约里那条「取数函数不能静默 return」的断言用**固定 1200 字符窗口**切函数体 —— 窗口越过函数边界读进下一个函数，于是 `load()` 明明没有 fetch 守卫也能通过（它命中的是 `refreshStatus` 的 `if (!ctx.fetch)`） | `tests/panel-contract.test.ts` | 改成按 `React.useCallback` 边界切；判据扩成「有 fetch 守卫 **或** 有会 setError 的 catch」。改完立刻红了一次，说明原来的绿是假的 |
+
+### R53：窗口式的源码断言会读到隔壁函数
+
+`panel.slice(at, at + 1200)` 这种写法读起来是「这个函数开头这一千二百个字符」，
+实际是「从这里往下数一千二百个字符，不管函数在哪结束」。
+`load()` 只有二十来行，1200 字符足够越界进 `refreshStatus`，而后者恰好有 `if (!ctx.fetch)` ——
+断言命中的是隔壁函数的守卫，`load()` 自己那条从未被检查。
+这一轮给 `load` / `save` 补 catch 时它才暴露：新增的 catch 之前，`load` 的边界内既没有 fetch 也没有 catch，测试却一直是绿的。
+改法是让切片以**语法结构**为界（下一个 `React.useCallback`），而不是以字符数为界；
+并且改完必须验证断言真的会红 —— 把 `save` 的 try/catch 临时删掉，测试确实报了 `catches a rejected mutate()` 失败，再恢复。
+**一条从来不会红的断言，和一个没有断言的测试，行为上是一样的。**
+
+Open objectives: (1) 面板重设计继续迭代（m03681/m03794）；(2) 全面审查代码并持续迭代（m03681）；(3) 只做本地提交、不推送 GitHub（m03794）。

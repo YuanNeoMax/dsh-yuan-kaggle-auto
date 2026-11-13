@@ -9,26 +9,36 @@
 对一个工具来说，**用户看到的门面文档过期，比代码有 bug 更影响可用性**：
 他会按文档去用，然后发现行为对不上。
 
-所以把"README 必须提到这些能力"变成可执行检查：
-每加一个关键模块，就在 KEY_CAPABILITIES 里加一条。
+## 2026-11-14 修正：这个测试以前从不执行
+
+它原来读的是 `Path("README.md")`，而 run_all_tests 的 cwd 是 `engine/` ——
+那里没有 README.md，于是 `needs_file` 直接 SKIP，一 SKIP 就是几个月。
+这期间 README 里的数字全烂了（实测写着「23 个 kaggle_* 工具」而代码里是 26 个、
+「66 项回归测试」而实际 86 项）。
+
+现在的做法：
+- README 从**仓库根**定位（`engine/` 的上一级），找不到才 SKIP；
+- 模块清单用 `engine/kauto/*.py` 的真实文件名去 README 里找，而不是反过来解析 README 的目录树；
+- 数量声明只校验**引擎自己那部分**（`engine/run_all_tests.py` 的注册数），
+  TS 层的数字由 `tests/readme-claims.test.ts` 负责。
+
+## 每加一个关键模块，就在 KEY_CAPABILITIES 里加一条
 """
+import re
 import sys
 from pathlib import Path
 
-# [插件包适配] 目标缺失时按 SKIP 退出（布局差异，不是引擎缺陷）
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-try:
-    from _layout_guard import needs_file, needs_dir  # type: ignore  # noqa: E402
-    needs_file("README.md", "插件包不带用户工作区的 README")  # noqa: E402
-except SystemExit:
-    raise
-except Exception:
-    pass  # guard 不可用时不阻断原测试
+HERE = Path(__file__).resolve().parent
+ENGINE = HERE.parent
+REPO = ENGINE.parent
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# 插件包只分发 engine/，不带仓库根的 README —— 那是布局差异，不是引擎缺陷。
+readme_path = REPO / "README.md"
+if not readme_path.exists():
+    print("SKIP  README.md 不在仓库根（插件包里只有 engine/）")
+    raise SystemExit(77)
 
-readme = Path("README.md").read_text(encoding="utf-8")
-
+readme = readme_path.read_text(encoding="utf-8")
 results = []
 
 # 每项： (能力名, README 里必须出现的关键词, 对应模块文件)
@@ -51,7 +61,7 @@ KEY_CAPABILITIES = [
 print("=== README 覆盖检查 ===")
 missing = 0
 for name, kw, module in KEY_CAPABILITIES:
-    mod_exists = Path(module).exists()
+    mod_exists = (ENGINE / module).exists()
     in_readme = kw.lower() in readme.lower()
     if mod_exists and not in_readme:
         missing += 1
@@ -65,30 +75,27 @@ print()
 print(f"缺失 {missing} 项" if missing else "全部覆盖")
 results.append(("README 覆盖关键能力", missing == 0))
 
-print("\n=== 目录清单里的模块数 ===")
-import re
-listed = re.findall(r"^  ([a-z_]+\.py)\s", readme, re.M)
-actual = sorted(p.name for p in Path("kauto").glob("*.py"))
-print(f"   README 列出: {len(listed)} 个")
-print(f"   实际模块:   {len(actual)} 个")
-# README 不一定全列（回想 __init__ 这类），但主要模块应在
-main_mods = [m for m in actual if m not in {"__init__.py"}]
-not_listed = [m for m in main_mods if m not in listed]
-print(f"   未列出的主模块: {not_listed}")
+print("\n=== 每个模块都在 README 里出现过 ===")
+actual = sorted(p.name for p in (ENGINE / "kauto").glob("*.py"))
+main_mods = [m for m in actual if m != "__init__.py"]
+not_listed = [m for m in main_mods if m not in readme]
+print(f"   实际模块:   {len(main_mods)} 个")
+print(f"   未提及的:   {not_listed}")
 ok2 = len(not_listed) == 0
-print(f"   → 主模块全列出: {ok2}")
-results.append(("主模块全列出", ok2))
+print(f"   → 全提及: {ok2}")
+results.append(("每个引擎模块都在 README 里出现过", ok2))
 
-print("\n=== 自测数量声明与实际一致 ===")
-m = re.search(r"当前 (\d+) 项", readme)
-claimed = int(m.group(1)) if m else None
-test_files = len([p for p in Path("tools").glob("test_*.py")])
-print(f"   README 声明: {claimed} 项   实际测试文件: {test_files} 个")
-if claimed is not None:
-    # run_all_tests 里的清单可能多于文件数（有些文件含多项），这里只检查量级不差太多
-    ok3 = abs(claimed - test_files) <= 6
-    print(f"   → 量级一致: {ok3}")
-    results.append(("自测数量声明合理", ok3))
+print("\n=== 引擎测试数量声明与实际注册数一致 ===")
+registered = len(re.findall(r'^\s+"(test_[a-z0-9_]+\.py)",', (ENGINE / "run_all_tests.py").read_text(encoding="utf-8"), re.M))
+claims = [int(n) for n in re.findall(r"(?:回归测试|引擎 Python 回归)\D{0,8}(\d+) 项", readme)]
+claims += [int(n) for n in re.findall(r"(\d+) 项回归测试", readme)]
+print(f"   README 声明: {claims}")
+print(f"   实际注册:   {registered} 项")
+ok3 = bool(claims) and all(c == registered for c in claims)
+if not claims:
+    print("   报告: README 里没有找到引擎测试数量声明（都无法核对，按失败处理）")
+print(f"   → 一致: {ok3}")
+results.append(("引擎测试数量声明与实际注册数一致", ok3))
 
 print("\n=== 汇总 ===")
 bad = 0
