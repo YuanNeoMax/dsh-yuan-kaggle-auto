@@ -45,6 +45,10 @@ const host: UserConfig = {
   format: ['esm'],
   platform: 'node',
   target: 'es2022',
+  // Declarations come from `tsc -p tsconfig.types.json` (see the build script),
+  // not from the bundler: package.json exports `./lib/types/index.d.ts` and
+  // `./lib/types/client/index.d.ts`, and only tsc reproduces that tree. With
+  // dts:false and no such step, those two paths pointed at nothing.
   dts: false,
   clean: true,
   external: HOST_EXTERNALS,

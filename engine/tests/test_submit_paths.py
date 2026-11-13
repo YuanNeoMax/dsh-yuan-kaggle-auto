@@ -79,16 +79,22 @@ excludes = ('nid.startswith("oof_")' in bsrc)
 print(f"   排除 gen_oof_*: {excludes}")
 results.append(("排除中间产物", excludes))
 
-print("\n=== 6) 实测：titanic 融合池不含 oof_ 前缀 ===")
+print("\n=== 6) 实测：融合池不含中间产物前缀 ===")
+# 早期这里查 "titanic" —— 真实比赛产物不入库、不随包分发，于是这一步只在
+# 作者那台准备过 titanic 的机器上能跑，换个布局就崩在「未准备数据」上
+# （skill 随包分发后第一次真实跑到它才发现）。判据本就与具体比赛无关：
+# 改用守卫已声明的夹具 demo-comp，它的 gen_* 里正好有 gen_oof_check /
+# gen_to_real / gen_to_test 三类中间产物，排除逻辑在这里是非空断言 ——
+# 空池也能 PASS 的那种断言不算数（本仓库的明文纪律）。
 import numpy as np
 from kauto import blend as bl
-c = bl.collect_candidates("titanic")
+c = bl.collect_candidates("demo-comp")
 names = [x["id"] for x in c]
-bad = [n for n in names if n.startswith("oof_")]
+bad = [n for n in names if n.startswith(("oof_", "to_", "timing_"))]
 print(f"   池: {names}")
-print(f"   含 oof_ 前缀: {bad}")
-ok6 = len(bad) == 0
-results.append(("池内无重复", ok6))
+print(f"   含中间产物前缀: {bad}")
+ok6 = len(bad) == 0 and len(names) > 0
+results.append(("池内无中间产物", ok6))
 
 print("\n=== 7) OOF 与 valid 各自配对应标签长度 ===")
 # 修复后：不再要求全池长度一致，而是按 kind 配对标签

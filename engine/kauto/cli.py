@@ -32,6 +32,20 @@ from .submit import (cmd_receipt, cmd_submit, _check_entered,  # noqa: F401
 def _p(obj) -> None:
     print(json.dumps(obj, ensure_ascii=False, indent=2) if isinstance(obj, (dict, list)) else obj)
 
+def _container(no_container: bool) -> str | None:
+    """候选代码要不要跑在 AppContainer 里。
+
+    两个来源，任一为真就放弃容器：子命令自己的 --no-container，或宿主注入的
+    KAUTO_NO_CONTAINER（面板上的「沙箱」开关）。
+
+    后者此前只被写进 os.environ 却没有任何一行读它 —— 引擎侧真正的开关是
+    iterate() 的 container 参数与 --no-container。于是面板上关掉沙箱，候选
+    仍然跑在容器里：开关是假的。
+    """
+    if no_container or os.environ.get("KAUTO_NO_CONTAINER", "") == "1":
+        return None
+    return "kauto.sandbox"
+
 
 def cmd_doctor(_args) -> int:
     from . import llm as llmcfg
@@ -213,14 +227,14 @@ def cmd_validate(args) -> int:
     skill 的 validate 结果作为补充输出附在后面。两边都通过才算通过 ——
     任何一侧报错都拦住，因为提交配额不可回收。
     """
-    sub = kapi.WORK_DIR / args.slug / "submission.csv"
+    sub = kapi.work_dir(args.slug) / "submission.csv"
     if not sub.exists():
         print(f"缺 {sub}，先跑 write-sub")
         return 1
 
     local_rc = _validate_local(args.slug)
 
-    sample = kapi.WORK_DIR / args.slug / "sample_submission.csv"
+    sample = kapi.work_dir(args.slug) / "sample_submission.csv"
     r, why = skillbridge.try_or_none(
         skillbridge.validate, sub, sample if sample.exists() else None, args.slug
     )
@@ -247,7 +261,7 @@ def _validate_local(slug: str) -> int:
 
     from . import subcheck as _subcheck
 
-    work = kapi.WORK_DIR / slug
+    work = kapi.work_dir(slug)
     sub_p = work / "submission.csv"
     sample_p = work / "sample_submission.csv"
     test_p = work / "test.csv"
@@ -506,7 +520,7 @@ def cmd_smoke(args) -> int:
         if not step("write-sub", lambda: model_l.write_submission(slug)):
             return _smoke_report(steps, started, 1)
 
-        work = kapi_l.WORK_DIR / slug
+        work = kapi_l.work_dir(slug)
         sub_p = work / "submission.csv"
         sample_p = work / "sample_submission.csv"
 
@@ -576,10 +590,22 @@ def cmd_status(args) -> int:
 
 def _status_from_kapi(slug: str, limit: int = 5) -> dict:
     out: dict = {"slug": slug, "source": "kapi"}
+    # `submission-limits` 在 kaggle CLI 1.8.x 被移除了：
+    #   $ kaggle competitions submission-limits titanic
+    #   kaggle competitions: error: argument command: invalid choice:
+    #   'submission-limits' (choose from list, files, download, submit,
+    #   submissions, leaderboard)
+    #
+    # 它是"今日还能提交几次"的唯一来源，但拿不到不该让整个 status 失败 ——
+    # 提交记录与最好分数仍然有价值。所以降级成一条说明，而不是 error 字段。
     try:
         out["limits"] = kapi.run(["competitions", "submission-limits", slug]).strip()
     except Exception as e:
-        out["limits_error"] = str(e)[:200]
+        msg = str(e)
+        if "invalid choice" in msg or "unrecognized" in msg:
+            out["limits"] = "未知（kaggle CLI ≥1.8 已移除 submission-limits；请到网页查看剩余配额）"
+        else:
+            out["limits_error"] = msg[:200]
     try:
         rows = kapi._parse_submissions_table(kapi.submissions(slug))
         out["submissions"] = rows[:limit]
@@ -723,7 +749,7 @@ def cmd_oof(args) -> int:
         code = (a / "candidate.py").read_text(encoding="utf-8")
         print(f"  {nid[:12]} (score={rec.get('score')}) …", end="", flush=True)
         res = _runner.run(work, code, tag=f"oof_{nid}", folds=args.folds,
-                          container=None if args.no_container else "kauto.sandbox",
+                          container=_container(args.no_container),
                           timeout=args.timeout)
         if not res.get("ok"):
             print(f" 失败：{(res.get('error') or '')[:120]}")
@@ -892,7 +918,8 @@ def cmd_iterate(args) -> int:
                      parallel=args.parallel, search=args.search,
                      leakcheck_on=not args.no_leakcheck,
                      diverse=not args.same_family,
-                     folds=args.folds_for_oof))
+                     folds=args.folds_for_oof,
+                     container=_container(args.no_container)))
     return 0
 
 
@@ -910,7 +937,7 @@ def cmd_write_sub(args) -> int:
     现在 `submission_from_best` 会比对 features_fingerprint，
     发现陈旧就抛 KaggleError —— 这里接住它，改走全量重训（真算一次预测）。
     """
-    work = kapi.WORK_DIR / args.slug
+    work = kapi.work_dir(args.slug)
     if (work / "best_test_pred.npy").exists():
         try:
             _p(kiter.submission_from_best(args.slug))
@@ -996,7 +1023,8 @@ def cmd_run(args) -> int:
                     parallel=args.parallel, search=args.search,
                      leakcheck_on=not args.no_leakcheck,
                      diverse=not args.same_family,
-                     folds=args.folds_for_oof))
+                     folds=args.folds_for_oof,
+                     container=_container(args.no_container)))
                 _p(it)
             except Exception as e:
                 # 迭代失败不该拦住提交：基线版照样是一份可交的结果。
@@ -1028,12 +1056,12 @@ def cmd_run(args) -> int:
 
         sub = step("write-sub", lambda: (
             kiter.submission_from_best(args.slug)
-            if (kapi.WORK_DIR / args.slug / "best_test_pred.npy").exists()
+            if (kapi.work_dir(args.slug) / "best_test_pred.npy").exists()
             else model.write_submission(args.slug)))
         _p(sub)
 
         # 交给 skill 做最后一道形状校验，过了才允许提交
-        sample = kapi.WORK_DIR / args.slug / "sample_submission.csv"
+        sample = kapi.work_dir(args.slug) / "sample_submission.csv"
         if skillbridge.available()["vendored"]:
             v = skillbridge.validate(Path(sub["submission"]), sample if sample.exists() else None,
                                      args.slug)
@@ -1086,7 +1114,7 @@ def cmd_run(args) -> int:
         _p({"steps": steps})
         return 2
 
-    _p({"steps": steps, "submission": str(kapi.WORK_DIR / args.slug / "submission.csv")})
+    _p({"steps": steps, "submission": str(kapi.work_dir(args.slug) / "submission.csv")})
     return 0
 
 
@@ -1179,6 +1207,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="允许全在同一模型族里迭代（默认会在族不足时新起草，保证可融合）")
     p.add_argument("--folds-for-oof", dest="folds_for_oof", type=int, default=0,
                    help="候选额外产出 K 折 OOF（用于可信的 blend 权重；0=不产，代价约 folds 倍耗时）")
+    p.add_argument("--no-container", dest="no_container", action="store_true",
+                   help="跳过 AppContainer（不推荐，会失去文件隔离）")
     p.set_defaults(fn=cmd_iterate)
 
     p = sub.add_parser("write-sub", help="生成 submission.csv")
@@ -1233,6 +1263,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="提交后轮询到出分并写收据（与 submit --wait 行为一致）")
     p.add_argument("--wait-timeout", dest="wait_timeout", type=int, default=900)
     p.add_argument("--poll-interval", dest="poll_interval", type=int, default=20)
+    p.add_argument("--no-container", dest="no_container", action="store_true",
+                   help="跳过 AppContainer（不推荐，会失去文件隔离）")
     p.set_defaults(fn=cmd_run)
 
     p = sub.add_parser("blend", help="多方案融合（贪心前向选择）")
@@ -1279,6 +1311,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        # slug 是所有子命令共用的位置参数，也是唯一会同时进「路径」和
+        # 「argv」的值：work/<slug> 能被 "../.." 带出工作区，而 "--refresh"
+        # 这类值会被 argparse 当成开关（`leaderboard --refresh` 于是变成
+        # "刷新榜单"，而不是"查这场比赛"）。归一化放在这里，子命令内部
+        # 就不必各自防一遍 —— 也就不会有一处漏掉。
+        _raw_slug = getattr(args, "slug", None)
+        if _raw_slug is not None:
+            args.slug = kapi.safe_slug(_raw_slug)
         return args.fn(args)
     except kapi.KaggleError as e:
         print(f"[kauto] {e}", file=sys.stderr)

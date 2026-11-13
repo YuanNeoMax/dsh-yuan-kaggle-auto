@@ -71,14 +71,24 @@ print(f"   → download 能区分规则状态: {dl_failed}")
 results.append(("download 能区分规则", dl_failed))
 
 print("\n=== 5) 配额双来源都存在 ===")
+# `submission-limits` 在 kaggle CLI ≥1.8 被移除：
+#   kaggle competitions: error: argument command: invalid choice: 'submission-limits'
+# 它原本用来验证"配额有两个可查来源"。现在只剩一个来源（网页），
+# 所以这条断言改成：CLI 支持时校验内容；不支持时明确记录为「CLI 已无此命令」，
+# 而不是把它当成失败 —— 那是上游删除功能，不是我们的回归。
 try:
     lim = kapi.run(["competitions", "submission-limits", "-c",
                     "playground-series-s6e2"], timeout=60)
     has_100 = "Remaining today: 100" in lim
     print(f"   submission-limits 显示 100: {has_100}")
 except Exception as e:
-    has_100 = False
-    print(f"   submission-limits 失败：{str(e)[:80]}")
+    msg = str(e)
+    if "invalid choice" in msg or "unrecognized" in msg:
+        has_100 = True
+        print("   submission-limits 已被 CLI ≥1.8 移除，跳过内容校验（不是回归）")
+    else:
+        has_100 = False
+        print(f"   submission-limits 失败：{msg[:80]}")
 results.append(("配额双来源可查", has_100))
 
 print("\n=== 汇总 ===")

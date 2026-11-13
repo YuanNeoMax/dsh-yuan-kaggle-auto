@@ -7,6 +7,7 @@
  * that true: a ring buffer of lines plus a done flag, with an auto-expiry so a
  * forgotten job does not pin memory for the life of the process.
  */
+import { randomBytes } from 'node:crypto'
 
 export interface Job {
   id: string
@@ -41,6 +42,18 @@ export interface JobWithSink extends Job {
 
 let counter = 0
 
+/**
+ * Job ids carry a random suffix on top of the counter.
+ *
+ * A bare `job-<n>` is guessable, and the polling route is the only thing
+ * between one logged-in tab and another tab's engine log. The counter stays
+ * so an id still sorts and reads well in a UI; the suffix is what makes
+ * enumeration useless.
+ */
+function jobId(next: number): string {
+  return 'job-' + String(next) + '-' + randomBytes(4).toString('hex')
+}
+
 export function createJobBoard(now: () => number = Date.now): JobBoard {
   const jobs = new Map<string, JobWithSink>()
 
@@ -55,7 +68,7 @@ export function createJobBoard(now: () => number = Date.now): JobBoard {
     start(kind, cancel) {
       counter += 1
       const job: JobWithSink = {
-        id: `job-${counter}`,
+        id: jobId(counter),
         kind,
         lines: [],
         done: false,
@@ -113,13 +126,6 @@ export function createJobBoard(now: () => number = Date.now): JobBoard {
   }
   return board
 }
-
-/** Paths the panel polls; kept here so routes and the client agree. */
-export const JOB_ROUTES = {
-  list: '/api/yuan-kaggle/jobs',
-  one: (id: string) => `/api/yuan-kaggle/job/${encodeURIComponent(id)}`,
-  cancel: (id: string) => `/api/yuan-kaggle/job/${encodeURIComponent(id)}/cancel`,
-} as const
 
 /**
  * Incremental read: only hand back lines the caller has not seen.

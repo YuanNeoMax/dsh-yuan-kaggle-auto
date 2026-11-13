@@ -61,8 +61,49 @@ export function engineEnv(
     KAUTO_THREADS: String(settings.threads),
   }
   if (paths.skillRoot) env.KAUTO_SKILL_ROOT = paths.skillRoot
+
+  // ── Kaggle OAuth and the proxy that kills it ──────────────────────────────
+  //
+  // Two independent traps, both measured on a machine that had been set up by
+  // `kaggle auth login` and still reported "You must authenticate":
+  //
+  // 1. `kaggle/__init__.py` only enables the OAuth credential reader when
+  //    `KAGGLE_ENABLE_OAUTH` is 1/true/yes. Without it `authenticate()` skips
+  //    `~/.kaggle/credentials.json` entirely and falls through to the legacy
+  //    key path — the OAuth token is present, valid, and never read.
+  //
+  // 2. OAuth refresh goes through `requests`, which honours the Windows
+  //    registry proxy. With a system proxy set to a port nothing listens on,
+  //    the refresh times out, `_authenticate_with_oauth_creds()` returns False,
+  //    and the CLI prints "You must authenticate" — a network failure wearing
+  //    a credentials failure's clothes.
+  //
+  // So: always enable OAuth (the engine has no legacy key story), and force the
+  // subprocess to ignore proxy env when no proxy is configured. A user who
+  // *did* configure `uploadProxy` keeps it.
+  env.KAGGLE_ENABLE_OAUTH = '1'
+  const proxy = settings.uploadProxy.trim()
+  if (!proxy) {
+    // `NO_PROXY=*` is what got a working refresh past a dead registry proxy.
+    env.NO_PROXY = env.NO_PROXY || '*'
+    env.no_proxy = env.no_proxy || '*'
+    // These are the variables `requests` checks first on Windows.
+    delete env.HTTP_PROXY
+    delete env.http_proxy
+    delete env.HTTPS_PROXY
+    delete env.https_proxy
+  }
+
   if (settings.uploadProxy.trim()) env.KAUTO_UPLOAD_PROXY = settings.uploadProxy.trim()
-  if (settings.sandboxEnabled === false) env.KAUTO_NO_SANDBOX = '1'
+  // 面板里的「kaggle CLI 路径」原先只进 readStatus 的显示与 ready 门，
+  // 真正的调用永远用 venv 里那份 —— 配了就等于没配。现在把它交给引擎，
+  // 由 kapi.exe() 优先使用（配了却不存在时引擎报错，不静默回落）。
+  const kaggleCli = settings.kaggleCliPath.trim()
+  if (kaggleCli) env.KAUTO_KAGGLE_CLI = kaggleCli
+  // 引擎的候选隔离开关叫 KAUTO_NO_CONTAINER（cli.py 把它当作 --no-container
+  // 的默认值）。原来写的是 KAUTO_NO_SANDBOX，而 engine/kauto 里没有任何一行
+  // 读过它 —— 面板显示「沙箱已关闭」，AppContainer 照跑。
+  if (settings.sandboxEnabled === false) env.KAUTO_NO_CONTAINER = '1'
   // Optional LLM overrides. Empty values must not clobber the host's own
   // detection, hence the conditional assignments rather than `?? ''`.
   if (settings.llmProvider !== 'auto') env.KAUTO_LLM_PROVIDER = settings.llmProvider

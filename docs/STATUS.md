@@ -1,8 +1,25 @@
 # 项目现状快照
 
-> 最后更新：2026-11-08（20 轮迭代结束）。
+> 最后更新：2026-11-14（审计 17 条修复完成）。
 > 这份文件的用途：**新会话接手时，5 分钟读完知道现在在哪、下一步做什么**。
 > 与 `ARCH.md` 的分工：ARCH 讲"结构长什么样"，这里讲"现在什么状态"。
+
+## 审计修复后的现状（2026-11-14）
+
+对插件做了一次完整审计（17 条发现），逐条修完之后的状态变化。逐条说明见 `docs/AUDIT-FIXES.md`。
+
+| 项 | 修复前 | 修复后 |
+|---|---|---|
+| TypeScript 测试 | 231 项 | **262 项**（24 文件全通过） |
+| 构建产物 | `lib/index.js` 87 kB / `lib/client.js` 28 kB | 112.86 kB / 32.20 kB，另加 17 个 `.d.ts` |
+| npm 包内容 | 417 文件 / tarball 1.05 MB（含运行产物） | **152 文件 / 531 kB**，`engine/work/` 零条目 |
+| 面板路由守卫 | 只验 cookie 名前缀 | HMAC 验签 + 过期 + Origin/Host |
+| 新增文件 | — | `src/auth.ts`、`src/slug.ts`、`tsconfig.types.json`、`engine/kauto/quarantine.py`、`engine/tests/test_candidate_env.py`、`docs/AUDIT-FIXES.md` |
+
+### 两个仍然有效的注意点
+
+1. **`pnpm install` 还没跑**。`package.json` 的 devDependencies 已声明 `0.2.2-rc.2` 系列，但 `node_modules` 里仍是旧的 `0.2.1-rc.2`。类型检查因此对宿主 API 的认知落后一个 rc——不影响运行，但跑 `pnpm install` 之后应该复跑一次 `pnpm typecheck`。
+2. **改完源码要 `pnpm build`**。插件以 link 方式装进 desktop profile，`src/` 的改动不会自动出现在运行中的插件里；`lib/` 里的产物才是真正被加载的东西。`npm pack` 会通过 `prepare` 自动构建，但日常开发不会。
 
 ## 一句话
 
@@ -18,12 +35,12 @@
 | 提交 | 29（全部已推送） |
 | tag | `v0.2.0`、`v0.3.0` |
 | 仓库 | https://github.com/YuanNeoMax/dsh-yuan-kaggle-auto |
-| TypeScript 测试 | **231 项**通过 |
+| TypeScript 测试 | **262 项**通过 |
 | 引擎 Python 测试 | **76 项**全绿 |
 | 引擎模块 | 24 个 |
 | CLI 子命令 | 21 个 |
 | `kaggle_*` 工具 | 26 个 |
-| 构建产物 | `lib/index.js` 87 kB / `lib/client.js` 28 kB |
+| 构建产物 | `lib/index.js` 112.86 kB / `lib/client.js` 32.20 kB，加 17 个 `.d.ts` |
 
 四项验证命令（提交前必跑）：
 
@@ -85,7 +102,7 @@ npm login && npm publish --access public
 
 ### 2. 真实比赛端到端未跑
 
-当前 231 + 76 项测试覆盖的都是**离线可验证**的部分。真实提交会走到
+当前 262 + 76 项测试覆盖的都是**离线可验证**的部分。真实提交会走到
 测试替身覆盖不到的地方：上传代理、Google 存储、Kaggle 评分轮询。
 
 建议用 `titanic`（每日 10 次配额）跑一遍：

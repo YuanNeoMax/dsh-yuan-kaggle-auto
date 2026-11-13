@@ -123,6 +123,8 @@ PROBE = [
     "test_smoke_command.py",
     "test_tool_cli_parity.py",
     "test_leaderboard_cache.py",
+    "test_candidate_env.py",
+    "test_quarantine.py",
 ]
 
 # 只把这些当作真失败信号。
@@ -165,7 +167,22 @@ def run_one(name: str) -> dict:
             "exit": p.returncode, "hits": hits, "tail": out.strip()[-400:]}
 
 
+def _harden_stdout() -> None:
+    """把输出钉成 UTF-8，并把不可编码字符替换掉。
+
+    实测：Windows 默认控制台是 GBK(936)，测试脚本的 tail 里带一个 U+FFFD
+    就让 print 抛 UnicodeEncodeError —— 而那个异常发生在**汇总循环里**，
+    于是整套自测的输出从那一行截断，看起来像某个测试失败，实际是日志层崩了。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")   # type: ignore[attr-defined]
+        except Exception:
+            pass
+
+
 def main() -> int:
+    _harden_stdout()
     results = []
     for n in HARD + PROBE:
         r = run_one(n)

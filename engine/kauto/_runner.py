@@ -353,6 +353,24 @@ print(json.dumps({{"ok": True, "n_valid": int(vp.shape[0]), "n_test": int(tp.sha
 '''
 
 
+# 候选子进程允许继承的环境变量。
+#
+# 不是"这些够用"，而是"其余的都不该给"：任何 *_KEY / *_TOKEN / 代理口令
+# 都不在这份名单里，所以宿主解析到的凭据不会顺流进候选代码。
+# PATH / PATHEXT / SystemRoot 是 Windows 加载 DLL 与解析解释器所必需；
+# TEMP/TMP 给临时文件用；locale 相关给 pandas 的正确编码用。
+_CANDIDATE_ENV_KEYS = frozenset({
+    "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
+    "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+    "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+    "PYTHONIOENCODING", "PYTHONUNBUFFERED", "PYTHONDONTWRITEBYTECODE",
+    "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+    "JOBLIB_MULTIPROCESSING", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "no_proxy",
+    "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+})
+
+
 def run(work: Path, code: str, timeout: int = 900, tag: str | None = None,
         folds: int = 0, winjob_limits: dict | None = None,
         container: str | None = "kauto.sandbox") -> dict:
@@ -391,6 +409,23 @@ def run(work: Path, code: str, timeout: int = 900, tag: str | None = None,
            # 但能挡住任何遵守代理设置的新连接（requests/urllib 都看它）
            "HTTP_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1"}
 
+    # ── 凭据不能跟着环境变量进候选进程 ──────────────────────────────────
+    #
+    # 这里原来是 env = {**os.environ, ...}，也就是父进程环境**整份继承**。
+    # 而宿主侧的 llm.py 会把解析到的通道 key 写进 KAUTO_LLM_KEY（apply()
+    # 直接写 os.environ），于是候选代码——一段由 LLM 生成、跑在沙箱里的
+    # 陌生 Python——只要 os.environ.get("KAUTO_LLM_KEY") 就拿到了真实的
+    # 模型 API key。AppContainer 那层拦的是文件系统，管不到环境变量；
+    # Python 层的 open 守卫拦的也是文件，同样管不到 os.environ。
+    #
+    # 修法：候选进程只拿它真正需要的变量，而不是父进程的全部。
+    # 白名单而不是黑名单 —— 黑名单永远会漏掉下一个 *_KEY。
+    # 大小写：Windows 的 os.environ 把 PATH 存成 "Path"、SystemRoot 存成 "SystemRoot"，
+    # 直接 `k in _CANDIDATE_ENV_KEYS` 会把它们全部漏掉 —— 实测漏掉 PATH 之后候选
+    # 起不来（找不到解释器/依赖），而漏掉 SYSTEMROOT 会让 _ssl / _socket 的 DLL
+    # 加载失败。所以比较时统一转大写，输出时保留原始键名。
+    _cand_env = {k: v for k, v in env.items() if k.upper() in _CANDIDATE_ENV_KEYS}
+
     # ── AppContainer：文件系统级隔离（可绕不过）───────────────────────────
     #
     # 这是"根治"的那一层。Python 层的 open/Popen 守卫可被 ctypes 绕过（实测证实），
@@ -406,14 +441,16 @@ def run(work: Path, code: str, timeout: int = 900, tag: str | None = None,
     # 早期写法 `if container and appcontainer.available()["ok"]:` 在不可用时
     # 什么都不做，直接走下面的无隔离分支 —— 于是"以为跑在沙箱里"和
     # "其实没有文件隔离"两件事完全无法区分。这和下面那条"拒绝降级"自相矛盾。
-    if container:
-        _av = appcontainer.available()
-        if not _av["ok"]:
-            return {"ok": False,
-                    "error": (f"AppContainer 不可用（拒绝降级到无文件隔离）：{_av.get('reason')}"
-                              "\n  可用 kauto doctor 查看隔离层状态；"
-                              "或以 container=None 显式放弃文件隔离（不推荐）")}
-    if container and appcontainer.available()["ok"]:
+    # available() 只探一次：它要 LoadLibrary 并试建一个容器 profile。原来的写法
+    # 在 :409 与 :416 各调一次，除了多花几百毫秒，还可能一次成功一次失败，
+    # 于是"拒绝降级"的分支与真正执行的分支对同一台机器给出相反的判断。
+    _av = appcontainer.available() if container else {"ok": False}
+    if container and not _av["ok"]:
+        return {"ok": False,
+                "error": (f"AppContainer 不可用（拒绝降级到无文件隔离）：{_av.get('reason')}"
+                          "\n  可用 kauto doctor 查看隔离层状态；"
+                          "或以 container=None 显式放弃文件隔离（不推荐）")}
+    if container and _av["ok"]:
         try:
             # 只授权"必须给的最小面"。
             # 解释器/stdlib/site-packages 给只读（RX）—— 它不该被改。
@@ -427,7 +464,8 @@ def run(work: Path, code: str, timeout: int = 900, tag: str | None = None,
             appcontainer.grant_readwrite(str(gen), container)
             res = appcontainer.run_in_container(
                 [sys.executable, str(script)],
-                cwd=str(gen), name=container, timeout=timeout)
+                cwd=str(gen), name=container, timeout=timeout,
+                env=_cand_env)
             if not res.get("ok"):
                 raise RuntimeError(res.get("error") or "AppContainer 启动失败")
             out = res.get("stdout") or ""
@@ -455,7 +493,7 @@ def run(work: Path, code: str, timeout: int = 900, tag: str | None = None,
         p = subprocess.Popen(
             [sys.executable, str(script)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            encoding="utf-8", errors="replace", cwd=str(gen), env=env,
+            encoding="utf-8", errors="replace", cwd=str(gen), env=_cand_env,
         )
     except OSError as e:
         return {"ok": False, "error": f"启动子进程失败: {e}"}

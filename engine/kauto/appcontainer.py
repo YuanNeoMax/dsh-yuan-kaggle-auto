@@ -143,14 +143,38 @@ def available() -> dict:
         return {"ok": False, "reason": f"{type(e).__name__}: {e}"}
 
 
+def environment_block(env: dict) -> bytes:
+    """把 dict 编成 CreateProcessW 要的环境块（宽字符、KEY=VALUE\0…\0）。
+
+    lpEnvironment 传 None 是"继承父进程环境"。候选代码跑的是 LLM 生成的陌生
+    Python，父进程环境里有 KAUTO_LLM_KEY（宿主解析到的模型 key），继承过去
+    等于把凭据交给它。所以这里显式构造一份最小环境块。
+
+    Windows 要求块内名字大写排序（不排序也能跑，但会影响 PATH 搜索以外的
+    行为），这里按大写后的键排序以获得确定性输出。
+    """
+    parts = []
+    for key in sorted(env, key=lambda k: str(k).upper()):
+        value = env[key]
+        if value is None:
+            continue
+        parts.append(f"{key}={value}")
+    text = "\0".join(parts) + "\0\0"
+    return text.encode("utf-16-le")
+
+
 def run_in_container(argv: list[str], *, cwd: str | None = None,
                      name: str = "kauto.sandbox",
                      granted_dirs: list[str] | None = None,
-                     timeout: float = 60) -> dict:
+                     timeout: float = 60,
+                     env: dict | None = None) -> dict:
     """在 AppContainer 里跑一个进程，返回 {ok, rc, stdout, stderr}。
 
     granted_dirs 里列出的目录会被**显式授予读+执行**权限；
     AppContainer 默认什么都看不见，连 python 解释器所在目录都要授权才能启动。
+
+    env 为 None 时继承父进程环境；给出 dict 时用这份最小环境块启动 ——
+    调用方靠它把 KAUTO_LLM_KEY 之类凭据挡在候选代码之外。
     """
     if not IS_WINDOWS:
         return {"ok": False, "error": "非 Windows"}
@@ -240,11 +264,20 @@ def run_in_container(argv: list[str], *, cwd: str | None = None,
     cmdline = " ".join(f'"{a}"' if " " in a else a for a in argv)
     # CreateProcessW 的 lpApplicationName 传 None，靠命令行解析
     app = None
+    # 环境块：env=None 时传 None（继承父进程），否则传最小环境块。
+    # CREATE_UNICODE_ENVIRONMENT 已经置位，所以必须给 UTF-16LE 的块。
+    # buffer 必须留在 Python 侧存活到 CreateProcessW 返回 —— 直接写
+    # ctypes.create_string_buffer(...) 传参会让缓冲在调用前就被回收。
+    env_buf = None
+    env_ptr = None
+    if env is not None:
+        env_buf = ctypes.create_string_buffer(environment_block(env))
+        env_ptr = ctypes.cast(env_buf, ctypes.c_void_p)
     ok = k32.CreateProcessW(
         app, ctypes.create_unicode_buffer(cmdline),
         None, None, True,
         EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
-        None, wintypes.LPCWSTR(cwd) if cwd else None,
+        env_ptr, wintypes.LPCWSTR(cwd) if cwd else None,
         ctypes.byref(si), ctypes.byref(pi))
     if not ok:
         return {"ok": False, "error": f"CreateProcessW 失败 {ctypes.get_last_error()}"}

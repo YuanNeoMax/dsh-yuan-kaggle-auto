@@ -1,0 +1,20 @@
+{
+  // Declarations for the two published entries:
+  //   src/index.ts        -> lib/types/index.d.ts
+  //   src/client/index.tsx -> lib/types/client/index.d.ts
+  // which is exactly what package.json `exports` names. Kept separate from
+  // tsconfig.json on purpose: that one type-checks (noEmit) and includes tests
+  // indirectly through nothing, while this one only emits.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "emitDeclarationOnly": true,
+    "declaration": true,
+    "declarationMap": false,
+    // Source imports are written with `.ts`/`.tsx` extensions (allowImportingTsExtensions);
+    // rewriting them to `.js` is what makes the emitted .d.ts resolvable by consumers.
+    "rewriteRelativeImportExtensions": true
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx"],
+  "exclude": ["node_modules", "lib", "engine", "tests"]
+}

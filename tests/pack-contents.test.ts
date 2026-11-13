@@ -38,7 +38,21 @@ function runPack(): PackResult {
     timeout: 120_000,
     shell: process.platform === 'win32',
   }) as string
-  const parsed = JSON.parse(raw) as Array<{ files: Array<{ path: string }>; entryCount?: number }>
+  // `prepare` 会在 pack 之前跑一次完整构建，它的进度行也带方括号（`[12:34]`），
+  // 所以不能只找第一个 '['。真正的清单是某一行以 '[' 开头的那段 —— 从后往前试。
+  const starts: number[] = []
+  for (let i = raw.indexOf('\n['); i >= 0; i = raw.indexOf('\n[', i + 2)) starts.push(i + 1)
+  if (raw.startsWith('[')) starts.push(0)
+  let parsed: Array<{ files: Array<{ path: string }>; entryCount?: number }> | undefined
+  for (const start of starts.reverse()) {
+    try {
+      parsed = JSON.parse(raw.slice(start)) as typeof parsed
+      break
+    } catch {
+      // 构建日志里的方括号，继续往前找。
+    }
+  }
+  if (!parsed) throw new Error(`npm pack printed no JSON manifest:\n${raw.slice(-500)}`)
   const entry = parsed[0]
   const files = (entry?.files ?? []).map((f) => f.path.replace(/\\/g, '/'))
   return { files, totalFiles: entry?.entryCount ?? files.length }
@@ -53,8 +67,28 @@ describe('the published tarball actually contains what the runtime needs', () =>
 
   it('packs a plausible number of files', () => {
     // A regression that drops a whole directory shows up here first.
-    expect(pack.totalFiles).toBeGreaterThan(200)
-    expect(pack.files.length).toBeGreaterThan(200)
+    // 152 today (24 engine modules + ~60 engine tests + fixtures + docs).
+    expect(pack.totalFiles).toBeGreaterThan(120)
+    expect(pack.files.length).toBeGreaterThan(120)
+  })
+
+  it('ships no run artefacts from engine/work', () => {
+    // `files` used to list `engine/work/**`, so every published tarball carried
+    // this machine's competition data: 406 files of train/valid/test CSV and
+    // .npy out of a 417-file package, 1.0 MB tarball, 3.2 MB unpacked. The
+    // engine creates that directory at runtime; nothing there is a source file.
+    const artefacts = pack.files.filter((p) => p.startsWith('engine/work/'))
+    expect(artefacts, `run artefacts leaked: ${artefacts.slice(0, 5).join(', ')}`).toEqual([])
+  })
+
+  it('ships the declaration files the exports map points at', () => {
+    // package.json names `./lib/types/index.d.ts` and
+    // `./lib/types/client/index.d.ts` as the type entries for both bundles.
+    // With dts:false and no tsc step those paths did not exist at all, so a TS
+    // consumer resolved the package to an implicit `any`.
+    for (const required of ['lib/types/index.d.ts', 'lib/types/client/index.d.ts']) {
+      expect(pack.files, `missing from tarball: ${required}`).toContain(required)
+    }
   })
 
   it('includes both bundles and both manifest files', () => {

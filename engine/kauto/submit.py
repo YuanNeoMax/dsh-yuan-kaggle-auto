@@ -208,7 +208,7 @@ def _pre_submit_gate(slug: str) -> dict:
     """
     import hashlib
 
-    work = kapi.WORK_DIR / slug
+    work = kapi.work_dir(slug)
     sub = work / "submission.csv"
     if not sub.exists():
         return {"ok": False, "reason": f"缺 {sub}，先跑 write-sub", "text": ""}
@@ -249,7 +249,7 @@ def _pre_submit_gate(slug: str) -> dict:
 
 
 def cmd_submit(args) -> int:
-    sub = kapi.WORK_DIR / args.slug / "submission.csv"
+    sub = kapi.work_dir(args.slug) / "submission.csv"
     if not sub.exists():
         print(f"缺 {sub}，先跑 write-sub")
         return 1
@@ -261,7 +261,7 @@ def cmd_submit(args) -> int:
 
     # notebook-only 比赛交不了 csv —— 早于其它所有检查就拦住，
     # 免得跑一堆验证最后发现根本提交不了。
-    meta_p = kapi.WORK_DIR / args.slug / "meta.json"
+    meta_p = kapi.work_dir(args.slug) / "meta.json"
     meta_now = {}
     if meta_p.exists():
         try:
@@ -281,7 +281,7 @@ def cmd_submit(args) -> int:
         return 3
 
     # 真提交前先过 skill 的形状校验：用错列/缺行会被 Kaggle 直接判废，白烧一次配额
-    sample = kapi.WORK_DIR / args.slug / "sample_submission.csv"
+    sample = kapi.work_dir(args.slug) / "sample_submission.csv"
     if skillbridge.available()["vendored"]:
         v = skillbridge.validate(sub, sample if sample.exists() else None, args.slug)
         print(v["output"])
@@ -289,30 +289,38 @@ def cmd_submit(args) -> int:
             print("[kauto] 形状校验未通过，已拒绝提交。")
             return 3
 
-    if not args.yes:
-        print("\n[kauto] 未提交：加 --yes 才会真正推到 Kaggle。")
-        return 2
-
-    # ── 截止检查：放在 --yes 之后、真正提交之前 ────────────────────────────
+    # ── 截止检查：放在 --yes 判断**之前** ──────────────────────────────────
     #
     # 为什么必须有这一步：比赛结束（或提交入口关闭）后调用提交接口，Kaggle 会
     # 拒绝，但**本地拿不到"为什么"** —— 表现为一个很泛的错误，而人很容易
     # 把它读成"文件有问题"，于是反复改文件重试。真正的原因只有一个：这个
     # 比赛已经不收了。所以先把这件事查清楚并直接拦下来，省掉整轮瞎试。
     #
-    # 放在 `--yes` 之后是刻意的：`--dry-run`/预检路径不该因此失败 ——
-    # 那些调用本来就不提交，检查截止反而会掩盖真正的形状问题。
+    # 为什么从"之后"挪到"之前"：预演（不带 --yes）也要告诉人这场比赛已经
+    # 截止了。原来预演在这里就 return 2 了，于是"预演通过"被读成"可以提交"，
+    # 而真正加 --yes 时才报已截止 —— 预演给出的信号是反的。
+    # 预演时只警告不失败：不提交的路径不该因为截止状态而失败（形状问题
+    # 仍要能看到），但必须把这件事说出来。
     deadline = _deadline_gate(args.slug)
     if not deadline["ok"]:
-        print(f"[kauto] {deadline['reason']}", file=sys.stderr)
+        if args.yes:
+            print(f"[kauto] {deadline['reason']}", file=sys.stderr)
+            if deadline.get("url"):
+                print(f"[kauto] {deadline['url']}", file=sys.stderr)
+            return 4
+        print(f"\n   ⚠ {deadline['reason']}")
         if deadline.get("url"):
-            print(f"[kauto] {deadline['url']}", file=sys.stderr)
-        return 4
-    if deadline.get("warning"):
+            print(f"     {deadline['url']}")
+        print("     （本次是预演，未提交；即使加 --yes 也会被这条拦下）\n")
+    elif deadline.get("warning"):
         print(f"\n   ⚠ {deadline['warning']}\n")
 
+    if not args.yes:
+        print("\n[kauto] 未提交：加 --yes 才会真正推到 Kaggle。")
+        return 2
+
     expect = None
-    bl = kapi.WORK_DIR / args.slug / "baseline.json"
+    bl = kapi.work_dir(args.slug) / "baseline.json"
     if bl.exists():
         try:
             expect = json.loads(bl.read_text(encoding="utf-8")).get("valid_score")
@@ -360,7 +368,7 @@ def _write_receipt(slug: str, w: dict, args=None) -> Path:
     """
     import time as _t
 
-    work = kapi.WORK_DIR / slug
+    work = kapi.work_dir(slug)
     work.mkdir(parents=True, exist_ok=True)
 
     prov = {}
@@ -425,7 +433,7 @@ def _write_receipt(slug: str, w: dict, args=None) -> Path:
 
 def cmd_receipt(args) -> int:
     """查收据：已有则打印，没有则重新轮询一次。"""
-    work = kapi.WORK_DIR / args.slug
+    work = kapi.work_dir(args.slug)
     p = work / "submission_receipt.json"
     if p.exists() and not args.refresh:
         _p(json.loads(p.read_text(encoding="utf-8")))

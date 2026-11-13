@@ -17,9 +17,10 @@ import { findPython } from './python.ts'
 import { venvPython } from './paths.ts'
 import { installEngine, readStatus, type EngineStatus } from './setup.ts'
 import { runEngine } from './runner.ts'
-import { installCompanion, EGO_ENTRY_ID, EGO_PACKAGE, type InstallOutcome } from './installer.ts'
+import { installCompanion, EGO_ENTRY_ID, EGO_PACKAGE, versionProblem, type InstallOutcome } from './installer.ts'
 import { createJobBoard } from './jobs.ts'
-import { registerRoutes, type RouteRegister } from './routes.ts'
+import { registerRoutes, type RouteHost, type RouteRegister } from './routes.ts'
+import type { CredentialReader } from './auth.ts'
 import { registerTools, type ToolDeps } from './tools.ts'
 import { promptText } from './prompt.ts'
 
@@ -33,12 +34,61 @@ export const inject = ['tools']
 interface HostServices {
   subprocess?: { spawn: ToolsSpawn }
   loader?: { create(options: { id: string; name: string; config?: Record<string, unknown> }): Promise<unknown> }
-  webServer?: { register(route: { path: string; handler: RouteHandler }): void }
+  webServer?: {
+    register(route: { path: string; handler: RouteHandler }): () => void
+    /** The address the server bound to; a concrete IP literal, never a wildcard. */
+    readonly host?: string
+    readonly port?: number
+    readonly protocol?: string
+  }
+  /**
+   * The host's credential store, read-only here.
+   *
+   * The panel routes need the browser-session secret to verify the session
+   * cookie the host issued (see src/auth.ts). They only ever call readRecord;
+   * writing that record would rotate the host's own sessions.
+   */
+  credentials?: { readRecord(key: string): Promise<unknown> }
   systemPrompt?: unknown
 }
 
 type ToolsSpawn = NonNullable<ToolDeps['subprocess']>
 type RouteHandler = (req: RouteRequest, res: RouteResponse) => Promise<void> | void
+
+/**
+ * Read an optional host service.
+ *
+ * `ctx.<service>` is a getter trap installed by cordis: touching any property
+ * the plugin did not declare in `inject` throws
+ * `cannot get property "<name>" without inject`. Reading `ctx.subprocess`
+ * directly therefore threw inside `apply` and the whole plugin landed in
+ * `[failed]` — 26 tools, 10 routes and the panel, none of them registered.
+ *
+ * `ctx.reflect.get(name)` is the documented read for a service you can live
+ * without: it resolves to `undefined` when nobody provides it, and it does not
+ * throw for undeclared names. Plain-object hosts (the unit tests) have no
+ * `reflect`, so they fall through to a direct property read.
+ */
+/**
+ * Read a string-valued getter off a host service.
+ *
+ * The webserver exposes `host`/`protocol` as getters; a host stub in tests may
+ * not have them at all. Reading through a helper keeps the optionality in one
+ * place instead of scattering `?.` and `typeof` checks at the call site.
+ */
+function readString(source: unknown, key: string): string | undefined {
+  if (!source || typeof source !== 'object') return undefined
+  const value = (source as Record<string, unknown>)[key]
+  return typeof value === 'string' && value ? value : undefined
+}
+
+function service<T>(ctx: Context, name: string): T | undefined {
+  const reflect = (ctx as unknown as { reflect?: { get?(serviceName: string): unknown } }).reflect
+  if (reflect && typeof reflect.get === 'function') {
+    return reflect.get(name) as T | undefined
+  }
+  return (ctx as unknown as Record<string, unknown>)[name] as T | undefined
+}
 
 interface RouteRequest {
   method?: string
@@ -72,7 +122,11 @@ export interface HostBridge {
   settings(): Settings
   paths(): ResolvedPaths
   status(): Promise<EngineStatus>
-  setup(options?: { force?: boolean; onLine?: (line: { stream: string; text: string }) => void }): Promise<unknown>
+  setup(options?: {
+    force?: boolean
+    onLine?: (line: { stream: string; text: string }) => void
+    signal?: AbortSignal
+  }): Promise<unknown>
   installEgo(options?: { version?: string }): Promise<InstallOutcome>
   /** Read-only leaderboard probe for the panel; resolves the engine's JSON. */
   leaderboard(slug: string, top?: number): Promise<Record<string, unknown>>
@@ -105,36 +159,63 @@ export function apply(ctx: Context, config: Record<string, unknown> = {}): void 
     settings: bridge.settings,
     paths: bridge.paths,
     python: async () => {
-      const known = bridge.lastPython
-      if (known) return { ok: true as const, python: known }
       const settings = bridge.settings()
       const paths = bridge.paths()
+      // Re-read the venv on every call rather than trusting a cached answer.
+      //
+      // The cache used to be filled on first use and then returned forever.
+      // Setup creates the venv *after* the plugin is already live, so the very
+      // first tool call (which setup itself needs — `kaggle_setup` resolves an
+      // interpreter before it hands over to the host installer) cached the bare
+      // PATH python. Every later call got that same pandas-less interpreter and
+      // reported `ModuleNotFoundError: No module named 'pandas'` while the venv
+      // sat there fully populated — measured after a successful setup.
+      //
+      // The venv is the only candidate that can gain dependencies at runtime,
+      // so it is re-checked each time; everything else stays on the cache.
+      const venv = venvPython(paths.venvDir)
+      if (existsSync(venv)) {
+        if (bridge.lastPython !== venv) bridge.lastPython = venv
+        return { ok: true as const, python: venv }
+      }
+      const known = bridge.lastPython
+      if (known) return { ok: true as const, python: known }
       const found = await findPython(settings, process.env)
       if (!found.ok) return { ok: false as const, reason: found.reason, hint: found.hint }
-      // Prefer the venv once it exists: it is the one with pandas and lightgbm.
-      const venv = venvPython(paths.venvDir)
-      const python = existsSync(venv) ? venv : found.candidate.command
-      bridge.lastPython = python
-      return { ok: true as const, python }
+      bridge.lastPython = found.candidate.command
+      return { ok: true as const, python: found.candidate.command }
     },
-    subprocess: (ctx as unknown as HostServices).subprocess as ToolsSpawn | undefined,
+    subprocess: service<ToolsSpawn>(ctx, 'subprocess'),
     egoAvailable: bridge.egoAvailable,
     setup: (force?: boolean) => bridge.setup({ force }),
     acquire: bridge.lock,
   })
 
-  const services = ctx as unknown as HostServices
-  const server = services.webServer
+  const server = service<NonNullable<HostServices['webServer']>>(ctx, 'webServer')
   if (server && typeof server.register === 'function') {
     // The host registrar takes `{ path, handler }`, not `(path, handler)` —
     // see RouteRegister in routes.ts for the reference.
     const register: RouteRegister = (options) => { server.register?.(options) }
-    const dispose = registerRoutes(register, bridge)
+    // The guard needs the server's own identity, not a hard-coded 127.0.0.1:
+    // the host may bind a LAN address, and the cookie the browser presents is
+    // keyed on the authority it actually used. Reading them here means one
+    // source of truth (the webserver) instead of a second config to drift.
+    const host: RouteHost = {
+      credentials: service<CredentialReader>(ctx, 'credentials'),
+      bindHost: readString(server, 'host'),
+      secure: readString(server, 'protocol') === 'https:',
+      onDegraded: (reason) => {
+        // Loud once, then silent: a per-request log line would bury the panel's
+        // own output, and the state cannot change without a reload.
+        console.warn('[yuan-kaggle-auto] ' + reason)
+      },
+    }
+    const dispose = registerRoutes(register, bridge, host)
     ;(ctx as unknown as { effect?: (fn: () => () => void) => void }).effect?.(() => dispose)
   }
 
   const prompt = promptText(bridge.settings())
-  const systemPrompt = services.systemPrompt as { addSection?(text: string): () => void } | undefined
+  const systemPrompt = service<{ addSection?(text: string): () => void }>(ctx, 'systemPrompt')
   if (prompt && typeof systemPrompt?.addSection === 'function') {
     const off = systemPrompt.addSection(prompt)
     ;(ctx as unknown as { effect?: (fn: () => () => void) => void }).effect?.(() => off)
@@ -164,10 +245,7 @@ function createBridge(ctx: HostServices & Context, raw: Settings): HostBridge & 
     lock,
     smokeLock: () => lock('smoke'),
     status: async () => {
-      const egoTools = (ctx as unknown as { get?(name: string): unknown }).get?.('tools') as
-        | { has?(name: string): boolean }
-        | undefined
-      const egoAvailable = Boolean(egoTools?.has?.('ego_navigate'))
+      const egoAvailable = bridge.egoAvailable()
       return readStatus(settings(), paths(), { ego: { available: egoAvailable } })
     },
     setup: async (options = {}) => {
@@ -176,6 +254,10 @@ function createBridge(ctx: HostServices & Context, raw: Settings): HostBridge & 
         const outcome = await installEngine(settings(), paths(), {
           force: options.force,
           onLine: (line) => job.push(line.text),
+          // A cancelled panel job must stop pip, not just stop watching it:
+          // the child holds the venv lock, so an orphaned install keeps the
+          // next attempt waiting on a stale process.
+          signal: options.signal,
         })
         job.finish(outcome.ok)
         if (outcome.ok) bridge.lastPython = venvPython(paths().venvDir)
@@ -188,10 +270,22 @@ function createBridge(ctx: HostServices & Context, raw: Settings): HostBridge & 
     installEgo: async (options = {}) => {
       const job = jobs.start('install-ego')
       try {
-        const version = options.version?.trim() || settings().egoVersion
+        const requested = options.version?.trim()
+        // A caller-supplied version is validated before it reaches argv: the
+        // route takes it straight from an HTTP body, and `pnpm add name@<x>`
+        // treats a leading `-` as a flag. See versionProblem in installer.ts.
+        if (requested) {
+          const problem = versionProblem(requested)
+          if (problem) {
+            job.push(problem)
+            job.finish(false)
+            return { ok: false, steps: [{ step: 'resolve', ok: false, detail: problem }], error: problem }
+          }
+        }
+        const version = requested || settings().egoVersion
         const outcome = await installCompanion(
           { spec: `${EGO_PACKAGE}@${version}`, entryId: EGO_ENTRY_ID, packageName: EGO_PACKAGE },
-          (ctx as unknown as HostServices).loader,
+          service<NonNullable<HostServices['loader']>>(ctx, 'loader'),
           undefined,
           process.platform,
         )
@@ -215,7 +309,7 @@ function createBridge(ctx: HostServices & Context, raw: Settings): HostBridge & 
         python,
         paths: paths(),
         settings: settings(),
-        subprocess: (ctx as unknown as HostServices).subprocess as ToolsSpawn | undefined,
+        subprocess: service<ToolsSpawn>(ctx, 'subprocess'),
       }, { timeoutMs: 120_000 })
       const value = run.value
       if (run.ok && value !== null && typeof value === 'object' && !Array.isArray(value)) {
@@ -250,7 +344,7 @@ function createBridge(ctx: HostServices & Context, raw: Settings): HostBridge & 
           python,
           paths: paths(),
           settings: settings(),
-          subprocess: (ctx as unknown as HostServices).subprocess as ToolsSpawn | undefined,
+          subprocess: service<ToolsSpawn>(ctx, 'subprocess'),
         }, {
           // The rehearsal trains LightGBM three times over a 1200-row fixture;
           // measured ~5 s, so ten minutes is a generous ceiling for a slow machine.
@@ -272,9 +366,7 @@ function createBridge(ctx: HostServices & Context, raw: Settings): HostBridge & 
       }
     },
     egoAvailable: () => {
-      const registry = (ctx as unknown as { get?(name: string): unknown }).get?.('tools') as
-        | { has?(name: string): boolean }
-        | undefined
+      const registry = service<{ has?(name: string): boolean }>(ctx, 'tools')
       return Boolean(registry?.has?.('ego_navigate'))
     },
   }

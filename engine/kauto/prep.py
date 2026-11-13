@@ -386,7 +386,7 @@ def prepare(slug: str, valid_frac: float = 0.2, seed: int = 42, local_dir: str |
         raise kapi.KaggleError(
             f"切分失败：train={len(train_idx)} / valid={len(valid_idx)}（策略 {strategy}，by={by}）")
 
-    work = kapi.WORK_DIR / slug
+    work = kapi.work_dir(slug)
     work.mkdir(parents=True, exist_ok=True)
     train.iloc[train_idx].to_csv(work / "train.csv", index=False)
     train.iloc[valid_idx].to_csv(work / "valid.csv", index=False)
@@ -540,7 +540,7 @@ def load_work(slug: str) -> dict:
     `data_dir` 同理：相对路径按包根解析；绝对路径且不存在时保持原值，
     交给调用方报错（不掩盖真实缺失）。
     """
-    work = kapi.WORK_DIR / slug
+    work = kapi.work_dir(slug)
     meta_path = work / "meta.json"
     if not meta_path.exists():
         raise kapi.KaggleError(f"未准备数据：先跑 prepare（缺 {meta_path}）")

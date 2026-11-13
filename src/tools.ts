@@ -18,6 +18,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { Settings } from './config.ts'
 import type { ResolvedPaths } from './paths.ts'
 import { runEngine, type RunResult } from './runner.ts'
+import { SLUG_HINT, isSafeSlug } from './slug.ts'
 
 export interface ToolDeps {
   settings: () => Settings
@@ -48,6 +49,31 @@ const FAIL_HINT = '先点「初始化环境」，或调用 kaggle_setup。'
 
 function result(payload: ToolResult): ToolResult {
   return payload
+}
+
+/**
+ * Drop keys whose value is `undefined`.
+ *
+ * DSH validates every tool result against "lossless JSON": a property present
+ * with the value `undefined` is rejected outright
+ * (`tool "kaggle_doctor" returned invalid output: value is not lossless JSON`),
+ * even though `JSON.stringify` would simply omit it. `fromRun` writes optional
+ * fields as `x.trim() || undefined`, so every failed run carried one — the
+ * whole tool reply was discarded and the model saw a harness error instead of
+ * the engine's diagnosis.
+ *
+ * Applied at the `make()` boundary so all 26 tools are covered, including the
+ * paths that assemble their payload by hand.
+ */
+function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(stripUndefined) as unknown as T
+  if (value === null || typeof value !== 'object') return value
+  const out: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (entry === undefined) continue
+    out[key] = stripUndefined(entry)
+  }
+  return out as unknown as T
 }
 
 /**
@@ -284,6 +310,27 @@ type Reg = (tool: unknown) => void
 
 /** Register every `kaggle_*` tool. */
 export function registerTools(reg: Reg, deps: ToolDeps): void {
+  /**
+   * Reject a malformed slug before it becomes argv.
+   *
+   * The slug is the second word of the command line, so a value starting with
+   * `-` is parsed by argparse as a switch rather than as a competition:
+   * `kaggle_info({slug: '--help'})` used to print the CLI's help and return
+   * `ok:true`. It is also joined onto the data directory by the engine, so
+   * `../..` escapes the work root. Both are caught here, where the parameter
+   * still has a name and the error can be a sentence.
+   */
+  const slugRejection = (
+    parameters: Record<string, unknown>,
+    args: Record<string, unknown>,
+  ): ToolResult | undefined => {
+    if (!('slug' in parameters)) return undefined
+    const raw = args.slug
+    if (typeof raw !== 'string' || raw === '') return undefined
+    if (isSafeSlug(raw)) return undefined
+    return result({ ok: false, error: SLUG_HINT, slug: raw })
+  }
+
   const make = (options: {
     name: string
     description: string
@@ -301,7 +348,11 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
       parameters: options.parameters,
       output: { schema: commonOutput, render: textRender },
       timeoutMs: TOOL_TIMEOUT_MS,
-      execute: async (args: Record<string, unknown>) => options.run(args),
+      execute: async (args: Record<string, unknown>) => {
+        const rejected = slugRejection(options.parameters, args)
+        if (rejected) return stripUndefined(rejected)
+        return stripUndefined(await options.run(args))
+      },
     } as never)
     reg(definition)
   }
@@ -495,6 +546,16 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
         description: '验证集比例（默认 0.2）。',
       },
       seed: { type: 'number', description: '切分随机种子（默认 42）。' },
+      // The splitter's strategy was reachable only from the CLI, so a dataset
+      // with a group column (patient, customer, session) could not be split by
+      // group from the model's side — the one case where random splitting
+      // silently leaks. Same for --no-skill, which is how a run opts out of the
+      // skill bridge entirely.
+      split: {
+        type: 'string',
+        description: "切分策略：'time' | 'group' | 'stratified' | 'random'（默认按 schema 推断）。",
+      },
+      noSkill: { type: 'boolean', description: '不用 skill 桥接（纯 kaggle CLI 路径）。' },
     },
     run: async (args) => {
       const argv = ['prepare', String(args.slug ?? '')]
@@ -505,6 +566,8 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
       if (typeof args.seed === 'number' && Number.isFinite(args.seed)) {
         argv.push('--seed', String(Math.round(args.seed)))
       }
+      if (typeof args.split === 'string' && args.split.trim()) argv.push('--split', args.split.trim())
+      if (args.noSkill === true) argv.push('--no-skill')
       return invoke(deps, argv)
     },
   })
@@ -720,6 +783,29 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
       submit: { type: 'boolean', description: 'Submit at the end (still needs confirm).' },
       confirm: { type: 'boolean', description: 'Required together with submit: true.' },
       message: { type: 'string', description: 'Submission description.' },
+      // The rest of the engine's `run` surface. Each of these existed in the
+      // CLI and was unreachable from here, which meant an agent could not
+      // reproduce a run a human had configured by hand — the two paths
+      // produced different models from the same competition.
+      folds: { type: 'number', description: 'CV folds (default 5).' },
+      seed: { type: 'number', description: 'Random seed (default 42).' },
+      validFrac: { type: 'number', description: '验证集比例（默认 0.2）。' },
+      local: { type: 'string', description: '用本地目录代替 Kaggle 下载。' },
+      model: { type: 'string', description: '指定模型（默认由 LLM 通道选）。' },
+      target: { type: 'string', description: '指定标签列（默认按 schema 推断）。' },
+      split: { type: 'string', description: "切分策略：'time' | 'group' | 'stratified' | 'random'。" },
+      noSkill: { type: 'boolean', description: '不用 skill 桥接。' },
+      noIntel: { type: 'boolean', description: '不抓公开解法情报（省一次网络往返）。' },
+      parallel: { type: 'number', description: '并发候选数（默认 3）。' },
+      search: { type: 'string', description: "搜索策略：'tree' | 'flat'。" },
+      noLeakcheck: { type: 'boolean', description: '跳过静态泄漏审查（默认开）。' },
+      sameFamily: { type: 'boolean', description: '只用同族候选（换种子/换参数）。' },
+      foldsForOof: { type: 'number', description: '每个留存节点额外跑的 OOF 折数（0 = 跳过）。' },
+      noBlend: { type: 'boolean', description: '不做多方案融合。' },
+      blendTopK: { type: 'number', description: '融合候选上限（默认 6）。' },
+      wait: { type: 'boolean', description: '提交后轮询到出分为止。' },
+      waitTimeout: { type: 'number', description: '轮询上限（秒，引擎默认 900）。' },
+      pollInterval: { type: 'number', description: '轮询间隔（秒，引擎默认 20）。' },
     },
     run: async (args) => {
       const settings = deps.settings()
@@ -729,12 +815,47 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
       // iteration and produce the baseline submission".
       const plan = planRounds(settings, args, 0)
       argv.push('--rounds', String(plan.effective))
+
+      // Numbers are clamped rather than passed through: the engine treats a
+      // negative fold count or a 0-second poll interval as its own default,
+      // and a model that asks for -1 should get the default, not an argparse
+      // surprise three layers down.
+      const num = (value: unknown): number | undefined =>
+        typeof value === 'number' && Number.isFinite(value) ? value : undefined
+      const folds = num(args.folds)
+      if (folds !== undefined) argv.push('--folds', String(Math.max(2, Math.round(folds))))
+      const seed = num(args.seed)
+      if (seed !== undefined) argv.push('--seed', String(Math.round(seed)))
+      const validFrac = num(args.validFrac)
+      if (validFrac !== undefined) argv.push('--valid-frac', String(validFrac))
+      if (typeof args.local === 'string' && args.local.trim()) argv.push('--local', args.local.trim())
+      if (typeof args.model === 'string' && args.model.trim()) argv.push('--model', args.model.trim())
+      if (typeof args.target === 'string' && args.target.trim()) argv.push('--target', args.target.trim())
+      if (typeof args.split === 'string' && args.split.trim()) argv.push('--split', args.split.trim())
+      if (args.noSkill === true) argv.push('--no-skill')
+      if (args.noIntel === true) argv.push('--no-intel')
+      const parallel = num(args.parallel)
+      if (parallel !== undefined) argv.push('--parallel', String(Math.max(1, Math.round(parallel))))
+      if (typeof args.search === 'string' && args.search.trim()) argv.push('--search', args.search.trim())
+      if (args.noLeakcheck === true) argv.push('--no-leakcheck')
+      if (args.sameFamily === true) argv.push('--same-family')
+      const foldsForOof = num(args.foldsForOof)
+      if (foldsForOof !== undefined) argv.push('--folds-for-oof', String(Math.max(0, Math.round(foldsForOof))))
+      if (args.noBlend === true) argv.push('--no-blend')
+      const blendTopK = num(args.blendTopK)
+      if (blendTopK !== undefined) argv.push('--blend-top-k', String(Math.max(2, Math.round(blendTopK))))
+
       const wantsSubmit = args.submit === true
       let withheld: string | undefined
       if (wantsSubmit) {
         const gate = submitGate(settings, { confirm: args.confirm })
         if (gate.willSubmit) {
           if (typeof args.message === 'string' && args.message.trim()) argv.push('--message', args.message.trim())
+          if (args.wait === true) argv.push('--wait')
+          const wait = num(args.waitTimeout)
+          if (wait !== undefined) argv.push('--wait-timeout', String(Math.max(10, Math.round(wait))))
+          const poll = num(args.pollInterval)
+          if (poll !== undefined) argv.push('--poll-interval', String(Math.max(1, Math.round(poll))))
           argv.push(...gate.argv)
         } else {
           withheld = gate.withheldReason
@@ -839,6 +960,13 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
         description: '只补指定节点 id（推荐：不带它会遍历所有归档节点，代价大得多）。',
       },
       force: { type: 'boolean', description: '已有 OOF 也重跑。' },
+      // Both were CLI-only. `timeout` is the only knob when a slow competition
+      // legitimately needs more than the 900 s default, and `noContainer` is the
+      // single switch that lets a run opt out of the AppContainer sandbox — a
+      // decision the user should be able to make from here rather than by
+      // editing the engine call.
+      timeout: { type: 'number', description: '单节点超时（秒，引擎默认 900）。' },
+      noContainer: { type: 'boolean', description: '不用 AppContainer 沙箱（仅排障时用）。' },
     },
     run: async (args) => {
       const argv = ['oof', String(args.slug ?? '')]
@@ -849,21 +977,51 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
       // path unreachable from the tool surface.
       if (typeof args.node === 'string' && args.node.trim()) argv.push('--node', args.node.trim())
       if (args.force === true) argv.push('--force')
+      const timeout = typeof args.timeout === 'number' && Number.isFinite(args.timeout)
+        ? Math.max(60, Math.round(args.timeout))
+        : undefined
+      if (timeout !== undefined) argv.push('--timeout', String(timeout))
+      if (args.noContainer === true) argv.push('--no-container')
       return invoke(deps, argv, { timeoutMs: 0 })
     },
   })
 
   make({
     name: 'kaggle_prune',
-    description: '清理无用的 gen_* 候选目录（保留已归档与当前 best）。dryRun 默认 true，先看清单再删。',
+    description:
+      '清理无用的 gen_* 候选目录（保留已归档与当前 best）。默认只列清单；dryRun:false + confirm:true 才真删。',
     parameters: {
       slug: slugParam.slug,
       dryRun: { type: 'boolean', description: 'Default true: only list what would be deleted.' },
+      // The engine's real-delete switch is `--yes`, and this wrapper never sent
+      // it: `prune` could only ever preview. Exposing the flag is not enough on
+      // its own — deleting a candidate tree is irreversible, so it goes through
+      // the same confirmation gate the submit path uses.
+      confirm: { type: 'boolean', description: '真实删除时需要 true（防误删）。' },
     },
     run: async (args) => {
       const argv = ['prune', String(args.slug ?? '')]
-      if (args.dryRun !== false) argv.push('--dry-run')
-      return invoke(deps, argv)
+      if (args.dryRun !== false) {
+        argv.push('--dry-run')
+        return invoke(deps, argv)
+      }
+      const gate = submitGate(deps.settings(), { confirm: args.confirm })
+      if (!gate.willSubmit) {
+        // Withholding `--yes` silently would read like a successful delete: the
+        // engine still prints the list it *would* remove.
+        return result({
+          ok: true,
+          dryRun: true,
+          deleted: false,
+          reason: gate.withheldReason,
+          hint: '这次只列了清单。要真删，传 dryRun:false 且 confirm:true。',
+        })
+      }
+      // Preview first: one extra argv run buys the caller the exact list that
+      // disappeared, which is the only record left after a recursive delete.
+      const preview = await invoke(deps, ['prune', String(args.slug ?? ''), '--dry-run'])
+      const run = await invoke(deps, [...argv, '--yes'])
+      return result({ ...run, dryRun: false, deleted: run.ok, preview })
     },
   })
 

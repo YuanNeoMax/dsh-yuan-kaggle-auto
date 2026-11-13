@@ -54,6 +54,12 @@ Thumbs.db
 # 本地待验证的引擎拷贝（搬运/比对时临时用）
 _local-engine-copy/
 
+# vendored 的外部 skill 仓库（install-skill 让你自己 clone 到这里）
+engine/vendor/
+
+# 调试期留下的源码旧副本（修复前后对比用）
+.dsh-fix-backup-*/
+
 # 集成测试的临时 runtime root
 .tmp-runner-test/
 

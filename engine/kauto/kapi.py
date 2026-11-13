@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -52,8 +53,88 @@ class KaggleError(RuntimeError):
     pass
 
 
+# ── slug 消毒 ────────────────────────────────────────────────────────────
+#
+# slug 来自用户/模型，会流向三个危险处：
+#   1) 路径拼接 data/<slug>、work/<slug> —— "../.." 会逃出 work root；
+#   2) zip 解包目录 —— 恶意压缩包里的 "..\..\x" 成员可以写到任意位置；
+#   3) 命令行参数 —— "--refresh" 这类值会被 argparse 当成开关，
+#      "leaderboard --refresh" 于是变成了"刷新榜单"而不是"查这场的榜"。
+#
+# Kaggle 的比赛标识实际形如 titanic、house-prices-advanced-regression-techniques、
+# playground-series-s4e1，全部落在 [A-Za-z0-9_-] 里，所以白名单是最稳的判据。
+_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")
+
+SLUG_HINT = "slug 只能由字母、数字、连字符与下划线组成，1-80 字符（例如 titanic）"
+
+
+def safe_slug(slug: object) -> str:
+    """校验并返回 slug；不合法就抛 KaggleError（带可照抄的例子）。
+
+    **不做 strip**：宿主侧的 isSafeSlug 也不 strip，两边必须是同一套语法。
+    而且"我写的东西"和"实际用的东西"不一致，正是 slug 校验要防的那类事情 ——
+    悄悄修剪空白会让 ` titanic` 与 `titanic ` 都通过，而它们本来都是笔误。
+    """
+    if slug is None or slug == "":
+        raise KaggleError(f"缺少比赛 slug：{SLUG_HINT}")
+    text = str(slug)
+    if not _SLUG_RE.match(text):
+        raise KaggleError(f"比赛 slug 不合法：{text!r}。{SLUG_HINT}")
+    return text
+
+
+def work_dir(slug: object) -> Path:
+    """work/<slug>，先校验再拼接 —— 所有 work 子目录都该从这里取。"""
+    return WORK_DIR / safe_slug(slug)
+
+
+def data_dir(slug: object) -> Path:
+    """data/<slug>，先校验再拼接。"""
+    return DATA_DIR / safe_slug(slug)
+
+
+def _safe_extract(zf: zipfile.ZipFile, dest: Path) -> None:
+    """解压但拒绝任何会落到 dest 之外的成员（zip slip）。
+
+    zipfile.extractall 自己会剥掉绝对路径与 ".."，但它只做到"不越界"为止，
+    对符号链接之类的成员没有判断。这里逐条解析目标路径并确认它确实在 dest
+    之下，命中就整包拒绝 —— 一个正常的 Kaggle 数据集压缩包不存在越界成员，
+    所以"有就越界"本身就是可判定可疑的信号。
+    """
+    root = dest.resolve()
+    bad: list[str] = []
+    for info in zf.infolist():
+        target = (root / info.filename).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            bad.append(info.filename)
+    if bad:
+        raise KaggleError(
+            f"压缩包里有越界成员，拒绝解压：{bad[:3]}"
+            + (f"（共 {len(bad)} 个）" if len(bad) > 3 else ""))
+    zf.extractall(root)
+
+
+
 def exe() -> str:
-    """优先用当前解释器所在 venv 里的 kaggle 入口，避免 PATH 串味。"""
+    """kaggle CLI 的入口。
+
+    优先级：宿主以 KAUTO_KAGGLE_CLI 注入的面板配置 -> 当前解释器所在 venv
+    里的那份 -> PATH。
+
+    面板上的「kaggle CLI 路径」原来只进了 readStatus() 的显示与 ready 判定，
+    真正的调用永远走 venv —— 填了自定义 CLI，界面上写着「已配置」，实际没被用。
+    配了却不存在时要报错而不是悄悄换一个：静默回落正是这个项目一直在修的那类缺陷。
+    """
+    override = os.environ.get("KAUTO_KAGGLE_CLI", "").strip()
+    if override:
+        cand = Path(override).expanduser()
+        if cand.exists():
+            return str(cand)
+        raise KaggleError(
+            f"面板配置的 kaggle CLI 不存在：{override}。"
+            "请改正设置里的「kaggle CLI 路径」，或清空它改用 venv 里那份。")
     for name in ("kaggle.exe", "kaggle"):
         cand = Path(sys.executable).parent / name
         if cand.exists():
@@ -463,49 +544,105 @@ def run(args: list[str], timeout: int = 1800) -> str:
 
 
 def list_competitions(search: str = "", limit: int = 20) -> list[dict]:
-    # 注意：`-v` 与 `--format` 互斥。
-    # 实测真实 API 才暴露：早期写成 `["--format","json","-v"]`，
-    # Kaggle CLI 直接报 "argument -v/--csv: not allowed with argument --format"（exit 2）。
-    # 只读探针测不到这个 —— 必须真的调一次外部命令。
-    args = ["competitions", "list", "--format", "json"]
+    # `--format` 在 kaggle CLI 1.8.x 被移除了。
+    #
+    # 实测（kaggle 1.8.4）：
+    #   $ kaggle competitions list --format json
+    #   kaggle: error: unrecognized arguments: --format json        (exit 2)
+    #
+    # 老版本（1.6/1.7）支持 `--format json`，新版本只剩 `-v/--csv` 与默认表格。
+    # 所以这里不能写死一种：先按新版本的 CSV 走，解析失败再退回老的 JSON 路径。
+    # 反过来写（先 JSON）会让每次调用都先吃一次 exit 2，白白多花一个进程。
     if search:
-        args += ["--search", search]
-    if limit:
-        args += ["--page-size", str(int(limit))]
-    raw = run(args, timeout=120)
+        search_args = ["--search", search]
+    else:
+        search_args = []
+    size_args = ["--page-size", str(int(limit))] if limit else []
 
-    # 输出形态实测有**两种**：
-    #   1) 单个 JSON 数组（`--format json` 时就是这种）
-    #   2) 每行一个 JSON 对象（某些版本/某些子命令如此）
-    # 早期只处理了第 2 种（`line.startswith("{")`），于是 `--format json`
-    # 的输出第一行是 `[`，整段被跳过 → 报"没有拿到比赛列表"。这只有真调一次 API 才发现。
-    text = (raw or "").strip()
     rows: list[dict] = []
+    try:
+        raw = run(["competitions", "list", "-v", *search_args, *size_args], timeout=120)
+        rows = _parse_competition_csv(raw)
+    except KaggleError:
+        rows = []
+
+    if not rows:
+        # 老版本回退：`--format json`（1.8 上会抛 KaggleError，上面的 try 已覆盖；
+        # 走到这里说明 CSV 拿到空结果，值得再试一次 JSON）
+        try:
+            raw = run(["competitions", "list", "--format", "json", *search_args, *size_args], timeout=120)
+            rows = _parse_competition_json(raw)
+        except KaggleError:
+            rows = []
+
+    return rows[:limit] if limit else rows
+
+
+def _parse_competition_csv(raw: str) -> list[dict]:
+    """`-v` 输出：首行表头 + 每行一条记录，字段与 JSON 版本同名。"""
+    import csv as _csv
+    import io as _io
+
+    text = (raw or "").strip()
     if not text:
-        return rows
+        return []
+    # 版本过旧时 CLI 会先打一行 Warning，跳过它再找表头。
+    lines = [ln for ln in text.splitlines() if not ln.startswith("Warning:")]
+    if not lines:
+        return []
+    reader = _csv.DictReader(_io.StringIO("\n".join(lines)))
+    rows: list[dict] = []
+    for record in reader:
+        if not record:
+            continue
+        cleaned: dict = {}
+        for key, value in record.items():
+            if key is None:
+                continue
+            name = key.strip()
+            val: object = value.strip() if isinstance(value, str) else value
+            # 与 JSON 版本的字段类型对齐，避免下游拿 "True" 当真值。
+            if name == "userHasEntered":
+                val = str(val).lower() == "true"
+            elif name in ("teamCount",):
+                try:
+                    val = int(val)  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    pass
+            cleaned[name] = val
+        if cleaned.get("ref"):
+            rows.append(cleaned)
+    return rows
+
+
+def _parse_competition_json(raw: str) -> list[dict]:
+    text = (raw or "").strip()
+    if not text:
+        return []
     try:
         parsed = json.loads(text)
         if isinstance(parsed, list):
-            return [r for r in parsed if isinstance(r, dict)][:limit]
+            return [r for r in parsed if isinstance(r, dict)]
         if isinstance(parsed, dict):
-            return [parsed][:limit]
+            return [parsed]
     except json.JSONDecodeError:
-        pass    # 落到逐行解析
-
+        pass
+    rows: list[dict] = []
     for line in text.splitlines():
-        line = line.strip().rstrip(",")     # 数组元素行尾会带逗号
+        line = line.strip().rstrip(",")
         if not line.startswith("{"):
             continue
         try:
             rows.append(json.loads(line))
         except json.JSONDecodeError:
             continue
-    return rows[:limit]
+    return rows
 
 
 def download(slug: str) -> Path:
     """下载并解压到 data/<slug>/，返回目录。"""
-    dest = DATA_DIR / slug
+    slug = safe_slug(slug)
+    dest = data_dir(slug)
     dest.mkdir(parents=True, exist_ok=True)
     has_csv = len(list(dest.rglob("*.csv"))) > 0
     if not has_csv:
@@ -529,7 +666,7 @@ def download(slug: str) -> Path:
             raise
     for z in sorted(dest.rglob("*.zip")):
         with zipfile.ZipFile(z) as zf:
-            zf.extractall(dest)
+            _safe_extract(zf, dest)
         z.unlink()
     csvs = sorted(dest.rglob("*.csv"))
     if not csvs:
@@ -763,7 +900,7 @@ def submissions(slug: str) -> str:
     **位置参数**，没有 `-c` 选项 —— 传 `-c` 后 argparse 把 slug 当成了
     位置参数、`-c` 又成了非法选项，请求参数整个错位。
 
-    正确写法：`competitions submissions <competition> --format json`
+    正确写法：`competitions submissions <competition>`，需要结构化时加 `-v`。
 
     ## 400 的第二种原因（服务端，不是参数）
     实测对照：同账号下 `submission-limits titanic` 和 `list -s titanic` 都正常，
@@ -772,7 +909,11 @@ def submissions(slug: str) -> str:
     这不是调用方能修的，只能优雅降级：调用方据 `ok=False` + `reason` 判断。
     """
     try:
-        return run(["competitions", "submissions", slug, "--format", "json"], timeout=120)
+        # kaggle 1.8.x 去掉了 `--format json`，改用 `-v`（CSV）：
+        #   $ kaggle competitions submissions titanic --format json
+        #   kaggle: error: unrecognized arguments: --format json   (exit 2)
+        # 老版本没有 `-v` 之外的 JSON 输出，CSV 是两代都支持的形态。
+        return run(["competitions", "submissions", slug, "-v"], timeout=120)
     except KaggleError as e:
         # 400 且原因指向 ListSubmissions → 大概率是"账号未加入/无提交记录"
         msg = str(e)
@@ -907,8 +1048,16 @@ def _parse_submissions_table(raw: str) -> list[dict]:
     start = None
     for i, ln in enumerate(lines[:8]):
         low = ln.lower()
-        if "," in ln and ("fileName".lower() in low or "publicscore" in low
-                          or "date" in low or "status" in low):
+        # 只在真正的表头行停下。
+        #
+        # 早先的条件是「含逗号 且 含 date/status 之一」，于是 CLI 的版本提示行
+        #   Warning: Looks like you're using an outdated `kaggle`` version
+        #   (installed: {current_version}), please consider upgrading to the
+        #   latest version ({latest_version_str})
+        # 里的 "updating/version" 命中了 "date" 子串，被当成表头 —— 结果整份
+        # 提交记录解析成两列垃圾，publicScore 永远是空，wait_for_score 一直 pending。
+        # 现在要求出现 "filename" 这个只有表头才有的字段名。
+        if "," in ln and "filename" in low.replace(" ", ""):
             start = i
             break
     if start is None:

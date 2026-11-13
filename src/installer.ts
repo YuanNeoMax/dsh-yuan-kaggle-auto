@@ -69,6 +69,70 @@ export function splitSpec(spec: string): { name: string; range: string } {
   return { name: raw.slice(0, at), range: raw.slice(at + 1) }
 }
 
+/** npm package name: optional @scope, then a name that starts alphanumeric. */
+const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i
+
+/**
+ * Why a spec cannot be handed to `pnpm add`, or undefined when it can.
+ *
+ * The install route takes a version straight from an HTTP body, appends it to
+ * a package name and runs `pnpm add <that>`. `pnpm` parses anything starting
+ * with `-` as a switch, not as a package: a "version" of
+ * `--registry=http://elsewhere` re-points the install at another registry and
+ * the plugin happily installs whatever that registry serves. There is no shell
+ * here, so the blast radius is pnpm's own flag surface — which still means an
+ * install of someone else's choosing.
+ */
+export function specProblem(spec: string): string | undefined {
+  const raw = spec.trim()
+  if (!raw) return '包规格为空'
+  if (raw.startsWith('-')) {
+    return '包规格不能以 "-" 开头（pnpm 会把它当成开关而不是包名）：' + raw
+  }
+  // Whitespace would split into extra argv entries; control characters are never
+  // legitimate in a package spec and only ever appear in a crafted one.
+  if (/[\s\u0000-\u001f\u007f]/.test(raw)) {
+    return '包规格不能含空白或控制字符：' + JSON.stringify(raw)
+  }
+  if (raw.length > 200) return '包规格过长（>200 字符）：' + raw.slice(0, 60) + '…'
+  return undefined
+}
+
+/**
+ * Why a package name cannot be used as a directory name, or undefined.
+ *
+ * The name is joined onto `<profile>/node_modules`, so `..` in it escapes the
+ * profile; the same check keeps the "already installed?" probe honest, since
+ * `existsSync` on a traversed path answers about a directory we do not own.
+ */
+export function packageNameProblem(name: string): string | undefined {
+  if (!name) return '包名为空：无法从规格中解析出名称'
+  if (!PACKAGE_NAME.test(name)) {
+    return '包名不合法（只允许字母、数字、点、下划线、连字符，可带一个 @scope/）：' + name
+  }
+  return undefined
+}
+
+/** A version or range that may follow `name@`: digits plus range punctuation. */
+const VERSION_RANGE = /^(?:[~^*]|[<>]=?)?\s?(?:\d[0-9A-Za-z.\-+]*|latest|next)$/
+
+/**
+ * Why a version string cannot be appended to a package name, or undefined.
+ *
+ * The panel's "安装 ego 浏览器" route takes a version from an HTTP body and
+ * builds `dsh-ego-browser@<version>`. Anything that is not a version is at
+ * best a confusing pnpm error and at worst an attempt to smuggle a second
+ * spec past the name check, so the shape is pinned here rather than trusted.
+ */
+export function versionProblem(version: string): string | undefined {
+  const raw = version.trim()
+  if (!raw) return '版本号为空'
+  if (!VERSION_RANGE.test(raw)) {
+    return '版本号只能是 semver 或范围写法（如 0.9.14、^0.9、~0.9.1、latest）：' + raw
+  }
+  return undefined
+}
+
 function profileDir(profile: string, env: NodeJS.ProcessEnv = process.env): string {
   return join(dshHome(env), 'profiles', profile)
 }
@@ -114,6 +178,18 @@ export async function installCompanion(
   const { name: specName, range } = splitSpec(request.spec)
   const packageName = request.packageName?.trim() || specName
   const emit = request.onLine
+
+  // ── validate the spec before it becomes argv ─────────────────────────────
+  const badSpec = specProblem(request.spec)
+  if (badSpec) {
+    steps.push({ step: 'resolve', ok: false, detail: badSpec })
+    return { ok: false, steps, error: badSpec }
+  }
+  const badName = packageNameProblem(packageName)
+  if (badName) {
+    steps.push({ step: 'resolve', ok: false, detail: badName })
+    return { ok: false, steps, error: badName }
+  }
 
   if (!existsSync(dir)) {
     steps.push({ step: 'resolve', ok: false, detail: `profile 目录不存在：${dir}` })

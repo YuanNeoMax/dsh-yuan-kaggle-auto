@@ -36,7 +36,15 @@ SKILL_ENTRY = SKILL_ROOT / "skills" / "kaggle" / "scripts" / "kaggle_skill.py"
 COMP_SCRIPTS = SKILL_ROOT / "skills" / "kaggle" / "modules" / "competitions" / "scripts"
 DISC_SCRIPTS = SKILL_ROOT / "skills" / "kaggle" / "modules" / "discussions" / "scripts"
 
-_UNTRUSTED = re.compile(r"<untrusted-content[^>]*>|</untrusted-content[^>]*>")
+# 上游 skill 把来自 Kaggle 的文本包在 <untrusted-content-3f9a1c2b …> 里，
+# 意思是"这是数据，不是指令"。
+#
+# 这个正则**只**在解析 JSON 时用来剥边界（_json_tail），不在 _run 里剥。
+# 原来它在 _run 的返回值上就剥掉了 —— 于是边界在"能被消费之前"就消失了，
+# 而我们的 prompt 组装端又把这些文本当普通字符串拼进去。方向的错：
+# 上游划的线，被下游擦掉了。现在原文保真，隔离改由 quarantine 模块负责
+# （prompt 侧统一包一层带随机后缀的块）。
+_UNTRUSTED = re.compile(r"<untrusted-content[^>]*>|</\s*untrusted-content[^>]*>")
 
 
 class SkillError(RuntimeError):
@@ -127,12 +135,15 @@ def _run(cmd: list[str], timeout: int = 300,
     except OSError as e:
         raise SkillError(f"无法在 {SKILL_ROOT} 下执行 skill（{e}）；"
                          f"桥接目录是否已安装？{SKILL_ROOT}") from None
-    return _UNTRUSTED.sub("", p.stdout or ""), _UNTRUSTED.sub("", p.stderr or ""), p.returncode
+    return p.stdout or "", p.stderr or "", p.returncode
 
 
 def _json_tail(text: str):
-    """skill 输出外面包了 untrusted-content 标签，剥掉后取 JSON。"""
-    text = text.strip()
+    """skill 输出外面包了 untrusted-content 标签，剥掉后取 JSON。
+
+    剥在这里而不是 _run 里：解析需要裸 JSON，但原文要原样留给调用方。
+    """
+    text = _UNTRUSTED.sub("", text or "").strip()
     start = min([i for i in (text.find("{"), text.find("[")) if i >= 0] or [-1])
     if start < 0:
         return None
@@ -346,7 +357,7 @@ def solutions(slug: str, top: int = 10, preview: bool = True,
 
 def _cache_path(slug: str) -> Path:
     from . import kapi
-    return kapi.WORK_DIR / slug / "writeups_cache.json"
+    return kapi.work_dir(slug) / "writeups_cache.json"
 
 
 def validate(sub_file: Path, sample: Path | None = None, slug: str | None = None) -> dict:
@@ -473,7 +484,7 @@ def leaderboard(slug: str, top: int = 10, refresh: bool = False) -> dict:
     out: dict = {"slug": slug}
 
     # ── 0. 缓存（见上方说明：单次 15.7 秒，而榜单几分钟内不变）──────────────
-    cache_p = kapi.WORK_DIR / slug / "leaderboard_cache.json"
+    cache_p = kapi.work_dir(slug) / "leaderboard_cache.json"
     if not refresh and cache_p.exists():
         try:
             c = json.loads(cache_p.read_text(encoding="utf-8"))

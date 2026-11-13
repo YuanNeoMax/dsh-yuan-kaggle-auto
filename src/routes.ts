@@ -1,28 +1,41 @@
 /**
  * src/routes.ts — the HTTP surface behind the settings panel.
  *
- * Same guard as sibling plugins: the DSH web shell hands every browser session
- * a `dsh-auth-*` cookie, and a request without one is not from the app. That
- * keeps these routes from being a CSRF hole on a machine that exposes the port.
+ * Guarding is the interesting part: these routes install npm packages, spend
+ * Kaggle quota and run multi-minute jobs, and they are mounted on
+ * `/api/yuan-kaggle`, a prefix the host's own `/api` admission check never sees.
+ * So a request is trusted only when BOTH fences in ./auth.ts pass:
+ *   1. transport — Host must be us (loopback / our bind address) and Origin,
+ *      when present, must be the same authority; this is what a DNS-rebinding
+ *      or cross-site request fails;
+ *   2. session — the `dsh-auth-<authority>` cookie must carry a valid HMAC for
+ *      the host's browser-session secret, unexpired and issued for this
+ *      authority.
  *
- * Every handler answers JSON and never throws: a route that rejects an error
- * leaves the panel spinning with no explanation.
+ * When the host exposes no readable secret the guard degrades to the
+ * structural check and logs that once — it never accepts a cookie that is
+ * merely *named* right, which was the whole defect.
+ *
+ * Handler errors answer 5xx with a JSON envelope: a route that a client reads
+ * as success while it failed is worse than a visible error.
  */
 import type { JobBoard } from './jobs.ts'
 import { readJobSlice } from './jobs.ts'
 import type { EngineStatus } from './setup.ts'
 import type { InstallOutcome } from './installer.ts'
+import { authorizeRequest, hasSignedSession, readSessionSecret, type CredentialReader } from './auth.ts'
+import { SLUG_HINT, isSafeSlug } from './slug.ts'
 
 export const BASE = '/api/yuan-kaggle'
-export const STATUS_ROUTE = `${BASE}/status`
-export const SETUP_ROUTE = `${BASE}/setup`
-export const DOCTOR_ROUTE = `${BASE}/doctor`
-export const PROBE_LLM_ROUTE = `${BASE}/probe-llm`
-export const SMOKE_ROUTE = `${BASE}/smoke`
-export const INSTALL_EGO_ROUTE = `${BASE}/install-ego`
-export const LEADERBOARD_ROUTE = `${BASE}/leaderboard`
-export const INSTALL_SKILL_ROUTE = `${BASE}/install-skill`
-export const JOBS_ROUTE = `${BASE}/jobs`
+export const STATUS_ROUTE = BASE + '/status'
+export const SETUP_ROUTE = BASE + '/setup'
+export const DOCTOR_ROUTE = BASE + '/doctor'
+export const PROBE_LLM_ROUTE = BASE + '/probe-llm'
+export const SMOKE_ROUTE = BASE + '/smoke'
+export const INSTALL_EGO_ROUTE = BASE + '/install-ego'
+export const LEADERBOARD_ROUTE = BASE + '/leaderboard'
+export const INSTALL_SKILL_ROUTE = BASE + '/install-skill'
+export const JOBS_ROUTE = BASE + '/jobs'
 
 export interface RouteRequest {
   method?: string
@@ -39,9 +52,9 @@ export interface RouteResponse {
 }
 
 /**
- * The host's registrar takes an object, not `(path, handler)`:
+ * The host registrar takes an object, not `(path, handler)`:
  *   register({ path, handler })
- * Confirmed against dsh-ego-browser/lib/index.js:2489, which wraps the original
+ * Confirmed against dsh-ego-browser/lib/index.js, which wraps the original
  * `register` as `rawRegister({ ...opts, handler })`.
  */
 export interface RouteOptions {
@@ -49,13 +62,18 @@ export interface RouteOptions {
   handler: (req: RouteRequest, res: RouteResponse) => Promise<void> | void
 }
 
-export type RouteRegister = (options: RouteOptions) => void
+/**
+ * Registers one route and hands back its disposer. The host's `webServer` does
+ * return one; typing it here is what makes `dispose()` a real unregister
+ * instead of a bookkeeping gesture.
+ */
+export type RouteRegister = (options: RouteOptions) => (() => void) | void
 
 /** What the routes need from the host half. */
 export interface RouteBridge {
   settings(): { llmProvider: string; llmModel: string; skillBridgeDir: string; requireConfirm: boolean }
   status(): Promise<EngineStatus>
-  setup(options?: { force?: boolean }): Promise<unknown>
+  setup(options?: { force?: boolean; signal?: AbortSignal }): Promise<unknown>
   installEgo(options?: { version?: string }): Promise<InstallOutcome>
   /** Read-only leaderboard probe; returns the engine's JSON verbatim. */
   leaderboard(slug: string, top?: number): Promise<Record<string, unknown>>
@@ -70,6 +88,24 @@ export interface RouteBridge {
   jobs: JobBoard
 }
 
+/**
+ * What the guard needs from the host: the credentials service and the
+ * webserver's own bind address / scheme.
+ */
+export interface RouteHost {
+  credentials?: CredentialReader
+  /** The address the server listens on, when it is not a loopback one. */
+  bindHost?: string
+  /** True when the panel is served over https. */
+  secure?: boolean
+  /** Extra authorities trusted from dsh-client-connection's own config. */
+  trustedHosts?: readonly string[]
+  /** Called once when the guard has to run without a verifiable secret. */
+  onDegraded?: (reason: string) => void
+}
+
+const BODY_LIMIT = 64_000
+
 function json(res: RouteResponse, status: number, body: unknown): void {
   res.statusCode = status
   res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -77,16 +113,11 @@ function json(res: RouteResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body))
 }
 
-/**
- * Trusted only when the request carries a DSH session cookie.
- *
- * Permissive about *which* cookie on purpose: the shell's cookie name has a
- * per-install suffix, so the `dsh-auth-` prefix is the stable contract.
- */
-export function isTrustedRequest(req: RouteRequest): boolean {
-  const raw = req.headers.cookie
-  const cookie = Array.isArray(raw) ? raw.join('; ') : String(raw ?? '')
-  return /(?:^|;\s*)dsh-auth-[^=]+=/.test(cookie)
+export class BodyTooLarge extends Error {
+  constructor() {
+    super('请求体超过 ' + String(BODY_LIMIT) + ' 字节上限')
+    this.name = 'BodyTooLarge'
+  }
 }
 
 /** Body as JSON, from whatever shape the host handed us. */
@@ -95,7 +126,7 @@ export function readBody(req: RouteRequest, timeoutMs = 5_000): Promise<Record<s
     return Promise.resolve(req.body as Record<string, unknown>)
   }
   if (typeof req.on !== 'function') return Promise.resolve({})
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let text = ''
     let settled = false
     const done = (): void => {
@@ -111,43 +142,82 @@ export function readBody(req: RouteRequest, timeoutMs = 5_000): Promise<Record<s
       } catch {
         resolve({})
       }
-    }
+    };
     req.on?.('data', (chunk: unknown) => {
+      if (settled) return
       text += String(chunk)
-      if (text.length > 64_000) text = text.slice(0, 64_000)
-    })
+      // Truncating here would hand the handler a half-parsed JSON document
+      // that parses to `{}` — a silent "you sent nothing". Overflow is an
+      // error the caller must see, not a fallback.
+      if (text.length > BODY_LIMIT) {
+        settled = true
+        reject(new BodyTooLarge())
+      }
+    });
     req.on?.('end', done)
     req.on?.('error', done)
     setTimeout(done, timeoutMs)
   })
 }
 
-/**
- * Register every panel route. Returns a disposer.
- *
- * A host without a web server never reaches here — the caller checks for the
- * service first, so this is a pure web-mode addition.
- */
+/** Register every panel route. Returns a disposer. */
 export function registerRoutes(
   register: RouteRegister,
   bridge: RouteBridge,
+  host: RouteHost = {},
 ): () => void {
-  const registered: string[] = []
+  const disposers: Array<() => void> = []
+  const trust = {
+    bindHost: host.bindHost,
+    secure: host.secure === true,
+    trustedHosts: host.trustedHosts ?? [],
+  }
+  let warned = false
+
+  /**
+   * The one gate. Resolves true only when the request may act.
+   *
+   * The secret is read once per request rather than cached: a host that
+   * rotates it (a new install, a credentials reset) must take effect without
+   * a plugin reload, and the read is a map lookup behind one lock.
+   */
+  const trusted = async (req: RouteRequest): Promise<boolean> => {
+    if (!hasSignedSession(req, trust)) return false
+    const secret = await readSessionSecret(host.credentials)
+    if (secret === undefined) {
+      if (!warned) {
+        warned = true
+        host.onDegraded?.(
+          '读不到宿主 browser-session 凭据，面板路由只能校验 cookie 结构（主机/来源栅栏仍然生效）',
+        )
+      }
+      return true
+    }
+    const result = await authorizeRequest(req, { ...trust, secret })
+    return result.ok
+  };
 
   const guarded = (
     handler: (req: RouteRequest, res: RouteResponse) => Promise<void>,
   ): ((req: RouteRequest, res: RouteResponse) => Promise<void>) =>
     async (req, res) => {
-      if (!isTrustedRequest(req)) {
+      if (!(await trusted(req))) {
         json(res, 401, { ok: false, error: 'unauthorized' })
         return
       }
       try {
         await handler(req, res)
       } catch (error) {
-        json(res, 200, { ok: false, error: error instanceof Error ? error.message : String(error) })
+        // 5xx, not 200: a caller that treats the response envelope as the
+        // request outcome must not read a failure as success.
+        if (error instanceof BodyTooLarge) {
+          json(res, 413, { ok: false, error: error.message, code: 'body-too-large' })
+          return
+        }
+        const status = error instanceof TypeError ? 400 : 500
+        json(res, status, { ok: false, error: error instanceof Error ? error.message : String(error) })
       }
-    }
+    };
 
   const onlyPost = (
     handler: (req: RouteRequest, res: RouteResponse) => Promise<void>,
@@ -159,36 +229,41 @@ export function registerRoutes(
         return
       }
       await handler(req, res)
-    })
+    });
 
   /** Run `task` after the response so the panel can start polling immediately. */
   const background = (
     kind: string,
-    task: (job: { push: (line: string) => void; finish: (ok: boolean) => void }) => Promise<boolean>,
+    task: (
+      job: { push: (line: string) => void; finish: (ok: boolean) => void },
+      signal: AbortSignal,
+    ) => Promise<boolean>,
     res: RouteResponse,
   ): void => {
-    const job = bridge.jobs.start(kind)
+    const controller = new AbortController()
+    // The board's cancel hook aborts the engine child, so "取消" actually
+    // stops work instead of only relabelling the job.
+    const job = bridge.jobs.start(kind, () => { controller.abort(); });
     json(res, 200, { ok: true, jobId: job.id, kind })
-    void task(job)
+    void task(job, controller.signal)
       .then((ok) => job.finish(ok))
       .catch((error: unknown) => {
         job.push(error instanceof Error ? error.message : String(error))
         job.finish(false)
-      })
-  }
+      });
+  };
 
   const add = (path: string, handler: (req: RouteRequest, res: RouteResponse) => Promise<void> | void): void => {
-    registered.push(path)
-    register({ path, handler })
-  }
-
+    const dispose = register({ path, handler })
+    if (typeof dispose === 'function') disposers.push(dispose);
+  };
   add(
     STATUS_ROUTE,
     guarded(async (_req, res) => {
       const status = await bridge.status()
       json(res, 200, { ok: true, ...status, ego: { available: bridge.egoAvailable() } })
     }),
-  )
+  );
 
   add(
     SETUP_ROUTE,
@@ -196,21 +271,25 @@ export function registerRoutes(
       const body = await readBody(req)
       background(
         'setup',
-        async (job) => {
+        async (job, signal) => {
           job.push('开始初始化引擎环境（venv + 依赖）')
-          const outcome = await bridge.setup({ force: body.force === true })
-          const record = outcome as { ok?: boolean; steps?: Array<{ step: string; ok: boolean; detail?: string }>; tail?: string }
+          const outcome = await bridge.setup({ force: body.force === true, signal })
+          const record = outcome as {
+            ok?: boolean
+            steps?: Array<{ step: string; ok: boolean; detail?: string }>
+            tail?: string
+          }
           job.push(JSON.stringify(outcome, null, 2).split('\n').slice(0, 60).join('\n'))
           for (const step of record.steps ?? []) {
-            job.push(`${step.ok ? 'OK  ' : 'FAIL'} ${step.step}: ${step.detail ?? ''}`)
+            job.push((step.ok ? 'OK  ' : 'FAIL') + ' ' + step.step + ': ' + (step.detail ?? ''))
           }
-          if (record.tail) job.push(`--- 输出尾部 ---\n${record.tail}`)
+          if (record.tail) job.push('--- 输出尾部 ---\n' + record.tail)
           return Boolean(record.ok)
         },
         res,
-      )
+      );
     }),
-  )
+  );
 
   add(
     DOCTOR_ROUTE,
@@ -220,16 +299,16 @@ export function registerRoutes(
         async (job) => {
           const status = await bridge.status()
           for (const item of status.items) {
-            job.push(`${item.level === 'ok' ? 'OK  ' : item.level === 'warn' ? 'WARN' : 'MISS'} ${item.label}: ${item.detail ?? ''}`)
-            if (item.fix) job.push(`    → ${item.fix}`)
+            job.push((item.level === 'ok' ? 'OK  ' : item.level === 'warn' ? 'WARN' : 'MISS') + ' ' + item.label + ': ' + (item.detail ?? ''))
+            if (item.fix) job.push('    → ' + item.fix)
           }
-          job.push(`ready=${status.ready}`)
+          job.push('ready=' + String(status.ready))
           return status.ready
         },
         res,
-      )
+      );
     }),
-  )
+  );
 
   add(
     PROBE_LLM_ROUTE,
@@ -241,22 +320,17 @@ export function registerRoutes(
         provider: settings.llmProvider,
         model: settings.llmModel || '(auto)',
         note: '这一项只报告配置；真实连通性在第一次 iterate 时才会被验证。',
-      })
+      });
     }),
-  )
+  );
 
   add(
     SMOKE_ROUTE,
     onlyPost(async (_req, res) => {
-      // A real rehearsal, not a status read.
-      //
-      // The previous version only called `bridge.status()` and printed the same
-      // checklist the panel already shows — the button was named "smoke" but ran
-      // no modelling step, so a user who clicked it still had no evidence the
-      // pipeline works on this machine. The engine's `smoke` command now runs
+      // A real rehearsal, not a status read: the engine runs
       // prepare → baseline → write-sub → validate against a bundled fixture,
-      // which exercises Python, the dependencies, the splitter, LightGBM and the
-      // submission shape without touching Kaggle or spending a quota slot.
+      // which exercises Python, the dependencies, the splitter, LightGBM and
+      // the submission shape without touching Kaggle or spending a quota slot.
       background(
         'smoke',
         async (job) => {
@@ -264,28 +338,28 @@ export function registerRoutes(
           if (!status.ready) {
             job.push('引擎未就绪：先点「初始化环境」')
             for (const item of status.items) {
-              job.push(`${item.label}: ${item.detail ?? item.level}`)
-              if (item.fix) job.push(`    → ${item.fix}`)
+              job.push(item.label + ': ' + (item.detail ?? item.level))
+              if (item.fix) job.push('    → ' + item.fix)
             }
             return false
           }
           job.push('开始离线演练（prepare → baseline → write-sub → validate）')
           const result = await bridge.smoke((line) => job.push(line))
           for (const step of result.steps ?? []) {
-            job.push(`${step.ok ? 'OK  ' : 'FAIL'} ${step.step}  ${step.seconds ?? '?'}s${step.error ? `  ${step.error}` : ''}`)
+            job.push((step.ok ? 'OK  ' : 'FAIL') + ' ' + step.step + '  ' + String(step.seconds ?? '?') + 's' + (step.error ? '  ' + step.error : ''))
           }
-          if (!result.ok && result.hint) job.push(`→ ${result.hint}`)
+          if (!result.ok && result.hint) job.push('→ ' + result.hint)
           if (result.ok) {
             job.push('')
             job.push('管线在本机可用。以下三项需要真凭据，由「体检」与第一次真实提交覆盖：')
-            for (const item of result.not_covered ?? []) job.push(`  · ${item}`)
+            for (const item of result.not_covered ?? []) job.push('  · ' + item)
           }
           return Boolean(result.ok)
         },
         res,
-      )
+      );
     }),
-  )
+  );
 
   add(
     INSTALL_EGO_ROUTE,
@@ -299,16 +373,16 @@ export function registerRoutes(
             version: typeof body.version === 'string' && body.version.trim() ? body.version.trim() : undefined,
           })
           for (const step of outcome.steps) {
-            job.push(`${step.ok ? 'OK  ' : 'FAIL'} ${step.step}: ${step.detail ?? ''}`)
+            job.push((step.ok ? 'OK  ' : 'FAIL') + ' ' + step.step + ': ' + (step.detail ?? ''))
           }
-          if (outcome.error) job.push(`error: ${outcome.error}`)
-          if (outcome.tail) job.push(`--- 输出尾部 ---\n${outcome.tail}`)
+          if (outcome.error) job.push('error: ' + outcome.error)
+          if (outcome.tail) job.push('--- 输出尾部 ---\n' + outcome.tail)
           return outcome.ok
         },
         res,
-      )
+      );
     }),
-  )
+  );
 
   add(
     INSTALL_SKILL_ROUTE,
@@ -323,11 +397,11 @@ export function registerRoutes(
         configured: dir !== '',
         dir,
         command: dir
-          ? `git clone --depth 1 https://github.com/shepsci/kaggle-skill "${dir}"`
+          ? 'git clone --depth 1 https://github.com/shepsci/kaggle-skill "' + dir + '"'
           : '先在设置里填写「skill 桥接目录」，再执行返回的 git clone 命令',
-      })
+      });
     }),
-  )
+  );
 
   add(
     LEADERBOARD_ROUTE,
@@ -337,14 +411,18 @@ export function registerRoutes(
       const body = await readBody(req)
       const slug = String(body.slug ?? '').trim()
       if (!slug) {
-        json(res, 200, { ok: false, error: '需要 slug（比赛标识，如 titanic）' })
+        json(res, 400, { ok: false, error: '需要 slug（比赛标识，如 titanic）' })
         return
       }
-      const result = await bridge.leaderboard(slug, Number(body.top ?? 10) || 10)
+      if (!isSafeSlug(slug)) {
+        json(res, 400, { ok: false, error: SLUG_HINT })
+        return
+      }
+      const top = Number(body.top ?? 10)
+      const result = await bridge.leaderboard(slug, Number.isFinite(top) ? Math.min(200, Math.max(1, Math.round(top))) : 10)
       json(res, 200, result)
     }),
-  )
-
+  );
   add(
     JOBS_ROUTE,
     guarded(async (_req, res) => {
@@ -359,30 +437,29 @@ export function registerRoutes(
           startedAt: job.startedAt,
           finishedAt: job.finishedAt,
         })),
-      })
+      });
     }),
-  )
+  );
 
   // Parameterised job endpoints. The host registrar matches exact paths, so the
-  // job id travels in the query string instead of a path segment — one route
-  // shape the registrar definitely serves, and no path-template guessing.
+  // job id travels in the query string instead of a path segment.
   add(
-    `${BASE}/job`,
+    BASE + '/job',
     guarded(async (req, res) => {
       const query = new URLSearchParams((req.url ?? '').split('?')[1] ?? '')
       const id = query.get('id') ?? ''
       const job = bridge.jobs.get(id)
       if (!job) {
-        json(res, 404, { ok: false, error: `no such job: ${id}` })
+        json(res, 404, { ok: false, error: 'no such job: ' + id })
         return
       }
       const offset = Number(query.get('offset') ?? '0')
-      json(res, 200, { ok: true, id, kind: job.kind, ...readJobSlice(job, offset) })
+      json(res, 200, { ok: true, id, kind: job.kind, ...readJobSlice(job, offset) });
     }),
-  )
+  );
 
   add(
-    `${BASE}/job/cancel`,
+    BASE + '/job/cancel',
     onlyPost(async (req, res) => {
       const query = new URLSearchParams((req.url ?? '').split('?')[1] ?? '')
       const body = await readBody(req)
@@ -390,11 +467,19 @@ export function registerRoutes(
       const cancelled = bridge.jobs.cancel(id)
       json(res, 200, { ok: true, cancelled, id })
     }),
-  )
+  );
 
   return () => {
-    // An unload drops the plugin fiber, which takes its routes with it; the
-    // list is kept so a future registrar that returns disposers can use it.
-    registered.length = 0
-  }
+    // Real unregistration, not just a forgotten list: the host registrar
+    // returns a disposer per route, and a plugin reload must not leave the old
+    // handlers bound to a dead bridge.
+    while (disposers.length > 0) {
+      const dispose = disposers.pop()
+      try {
+        dispose?.()
+      } catch {
+        // A registrar that already dropped the route is not an error here.
+      }
+    }
+  };
 }

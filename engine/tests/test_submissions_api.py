@@ -69,13 +69,19 @@ except Exception as e:
     results.append(("实测可读", readable))
 
 print("\n=== 4) 对照：正常命令仍可用（证明不是全局网络问题）===")
+# 对照组不能依赖 `submission-limits`：kaggle CLI ≥1.8 已把它移除
+#   kaggle competitions: error: argument command: invalid choice:
+#   'submission-limits' (choose from list, files, download, submit,
+#   submissions, leaderboard)
+# 用 `competitions list` 做对照 —— 两代 CLI 都支持，且同样要过认证，
+# 因此它仍然能证明"网络与凭据是通的，只有 submissions 这一步有问题"。
 try:
-    lim = kapi.run(["competitions", "submission-limits", "titanic"], timeout=60)
-    ok4 = "Remaining" in lim
-    print(f"   submission-limits 可用: {ok4}")
+    listed = kapi.list_competitions(search="titanic", limit=1)
+    ok4 = len(listed) >= 1
+    print(f"   对照 competitions list 可用: {ok4}（拿到 {len(listed)} 条）")
 except Exception as e:
     ok4 = False
-    print(f"   submission-limits 失败：{str(e)[:100]}")
+    print(f"   对照命令失败：{str(e)[:100]}")
 results.append(("对照命令可用", ok4))
 
 print("\n=== 5) receipt 命令不得因 submissions 失败而崩 ===")

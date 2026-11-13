@@ -75,6 +75,13 @@ const result = spawnSync(python, [join(engineDir, 'run_all_tests.py')], {
     PYTHONIOENCODING: 'utf-8',
     PYTHONPATH: engineDir,
     NO_PROXY: 'api.kaggle.com,www.kaggle.com,kaggle.com',
+    // `kaggle/__init__.py` only reads `~/.kaggle/credentials.json` when this is
+    // truthy; without it `authenticate()` skips OAuth entirely and the CLI
+    // reports "You must authenticate" while the token sits there valid. The
+    // real-API tests (submissions / precheck / check-entered) then fail on an
+    // auth error that looks like a code regression. The host sets the same
+    // variable in runner.ts's engineEnv, so tests match production.
+    KAGGLE_ENABLE_OAUTH: '1',
   },
 })
 process.exit(result.status ?? 1)
