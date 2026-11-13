@@ -34,6 +34,12 @@ function signed(authority = HOST, secret = SECRET, now = Date.now(), ttl = DAY):
   return `v1.${body}.${b64(createHmac('sha256', secret).update(body).digest())}`
 }
 
+/** A /connect credential: same secret, same authority, carries an operator id. */
+function signedV2(authority = HOST, secret = SECRET, now = Date.now(), ttl = DAY, id = 'peer-1'): string {
+  const body = b64(JSON.stringify({ version: 2, authority, id, issuedAt: now, expiresAt: now + ttl }))
+  return `v2.${body}.${b64(createHmac('sha256', secret).update(body).digest())}`
+}
+
 /** One request carrying the cookie the host would have issued for `authority`. */
 function withCookie(value: string, authority = HOST, extra: Record<string, string> = {}) {
   return { headers: { host: HOST, cookie: `${cookieNameFor(authority)}=${value}`, ...extra } }
@@ -93,6 +99,25 @@ describe('decodeSessionCookie', () => {
     expect(decodeSessionCookie('', SECRET)).toBeUndefined()
     expect(decodeSessionCookie('v9.abc.def', SECRET)).toBeUndefined()
   })
+
+  it('accepts a v2 credential, keeping its operator id', () => {
+    const payload = decodeSessionCookie(signedV2(), SECRET)
+    expect(payload?.version).toBe(2)
+    expect(payload?.id).toBe('peer-1')
+  })
+
+  it('rejects a v2 payload that carries no operator id', () => {
+    // 宿主同样要求：v2 没有 id 就不是凭证。
+    expect(decodeSessionCookie(signedV2(HOST, SECRET, Date.now(), DAY, ''), SECRET)).toBeUndefined()
+  })
+
+  it('rejects a prefix that disagrees with the payload version', () => {
+    // 用 v1 前缀包 v2 内容（或反过来）是格式错配，不是降级。
+    const [, body, signature] = signedV2().split('.')
+    expect(decodeSessionCookie(`v1.${body}.${signature}`, SECRET)).toBeUndefined()
+    const [, v1Body, v1Signature] = signed().split('.')
+    expect(decodeSessionCookie(`v2.${v1Body}.${v1Signature}`, SECRET)).toBeUndefined()
+  })
 })
 
 describe('hasSignedSession', () => {
@@ -127,6 +152,16 @@ describe('authorizeRequest', () => {
 
   it('accepts a correctly signed, unexpired cookie', async () => {
     expect(await authorizeRequest(withCookie(signed()), { ...trust, secret: SECRET })).toEqual({ ok: true })
+  })
+
+  it('accepts a v2 credential too, so a /connect visitor keeps the panel', async () => {
+    expect(await authorizeRequest(withCookie(signedV2()), { ...trust, secret: SECRET })).toEqual({ ok: true })
+    // …but not one signed by another secret, and not an expired one.
+    expect(await authorizeRequest(withCookie(signedV2(HOST, OTHER)), { ...trust, secret: SECRET }))
+      .toEqual({ ok: false, reason: 'bad-cookie' })
+    const past = Date.now() - 2 * DAY
+    expect(await authorizeRequest(withCookie(signedV2(HOST, SECRET, past)), { ...trust, secret: SECRET }))
+      .toEqual({ ok: false, reason: 'expired' })
   })
 
   it('rejects an expired cookie', async () => {
@@ -228,5 +263,20 @@ describe('readBody', () => {
     const promise = readBody(request)
     push()
     await expect(promise).rejects.toBeInstanceOf(BodyTooLarge)
+  })
+
+  it('rejects a stream that breaks mid-body instead of reporting an empty body', async () => {
+    // 半个 JSON 不能当成「你没发任何东西」：那是两种不同的失败。
+    const listeners: Record<string, Array<(...args: unknown[]) => void>> = {}
+    const request = {
+      headers: {},
+      on(event: string, listener: (...args: unknown[]) => void) {
+        (listeners[event] ??= []).push(listener)
+      },
+    }
+    const promise = readBody(request as never)
+    listeners.data?.forEach((fn) => fn('{"slug":'))
+    listeners.error?.forEach((fn) => fn(new Error('ECONNRESET')))
+    await expect(promise).rejects.toThrow('ECONNRESET')
   })
 })

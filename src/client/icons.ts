@@ -56,8 +56,19 @@ export const GLYPH_GEAR = wrap({
 export const GLYPH_PLAY = wrap({ path: "<path d='M8 5.5l11 6.5-11 6.5z'/>" })
 export const GLYPH_CHECK = wrap({ path: "<path d='M5 13l4.5 4.5L19 7'/>" })
 export const GLYPH_ARROW_RIGHT = wrap({ path: "<path d='M4 12h15'/><path d='M13.5 6l6 6-6 6'/>" })
+export const GLYPH_BOLT = wrap({ path: "<path d='M13 3.5L5.5 13.5h5L11 20.5l7.5-10h-5z'/>" })
+export const GLYPH_PULSE = wrap({ path: "<path d='M3 12h3.6l2.4-6 3 12 2.4-6H21'/>" })
+export const GLYPH_BOX = wrap({
+  path: "<path d='M12 3l8 4.5v9L12 21l-8-4.5v-9z'/><path d='M4 7.5l8 4.5 8-4.5'/><path d='M12 12v9'/>",
+})
+export const GLYPH_LINK = wrap({
+  path: "<path d='M9.6 14.4l4.8-4.8'/><path d='M11 6.6l1.6-1.6a3.9 3.9 0 015.5 5.5L16.5 12'/><path d='M13 17.4l-1.6 1.6a3.9 3.9 0 01-5.5-5.5L7.5 12'/>",
+})
+export const GLYPH_STOP = wrap({ path: "<rect x='6.5' y='6.5' width='11' height='11' rx='2.5'/>" })
 
-export type GlyphName = 'ok' | 'warn' | 'miss' | 'spin' | 'gear' | 'play' | 'check' | 'arrow'
+export type GlyphName =
+  | 'ok' | 'warn' | 'miss' | 'spin' | 'gear' | 'play' | 'check' | 'arrow'
+  | 'bolt' | 'pulse' | 'box' | 'link' | 'stop'
 
 export const GLYPHS: Record<GlyphName, string> = {
   ok: GLYPH_OK,
@@ -68,6 +79,11 @@ export const GLYPHS: Record<GlyphName, string> = {
   play: GLYPH_PLAY,
   check: GLYPH_CHECK,
   arrow: GLYPH_ARROW_RIGHT,
+  bolt: GLYPH_BOLT,
+  pulse: GLYPH_PULSE,
+  box: GLYPH_BOX,
+  link: GLYPH_LINK,
+  stop: GLYPH_STOP,
 }
 
 /**

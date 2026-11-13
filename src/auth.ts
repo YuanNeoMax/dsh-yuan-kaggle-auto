@@ -101,17 +101,20 @@ export function requestAuthority(headers: HeaderBag, secure: boolean): string | 
 }
 
 export interface SessionPayload {
+  /** 1 = the local index session, 2 = a /connect credential bound to an operator. */
   version: number
   authority: string
   issuedAt: number
   expiresAt: number
+  /** Present on v2 only: the operator id the host published for this credential. */
+  id?: string
 }
 
 /** Verify the HMAC and shape of one cookie value; undefined when anything is off. */
 export function decodeSessionCookie(value: string, secret: Buffer): SessionPayload | undefined {
   const parts = value.split('.')
-  const [version, body, encodedSignature] = parts
-  if (parts.length !== 3 || (version !== 'v1' && version !== 'v2') || body === undefined || encodedSignature === undefined) {
+  const [prefix, body, encodedSignature] = parts
+  if (parts.length !== 3 || (prefix !== 'v1' && prefix !== 'v2') || body === undefined || encodedSignature === undefined) {
     return undefined
   }
   const actualSignature = decodeBase64Url(encodedSignature)
@@ -129,18 +132,26 @@ export function decodeSessionCookie(value: string, secret: Buffer): SessionPaylo
   }
   if (decoded === null || typeof decoded !== 'object' || Array.isArray(decoded)) return undefined
   const record = decoded as Record<string, unknown>
-  if (record.version !== COOKIE_PAYLOAD_VERSION && record.version !== 2) return undefined
-  if (version !== `v${String(record.version)}`) return undefined
+  const version = record.version
+  if (version !== COOKIE_PAYLOAD_VERSION && version !== 2) return undefined
+  // The prefix and the payload must name the same format; a "v2." prefix over a
+  // version-1 body (or the reverse) is a mismatch, not a downgrade.
+  if (prefix !== `v${String(version)}`) return undefined
   if (typeof record.authority !== 'string') return undefined
   if (typeof record.issuedAt !== 'number' || !Number.isSafeInteger(record.issuedAt)) return undefined
   if (typeof record.expiresAt !== 'number' || !Number.isSafeInteger(record.expiresAt)) return undefined
-  if (record.version !== COOKIE_PAYLOAD_VERSION) return undefined
-  return {
-    version: COOKIE_PAYLOAD_VERSION,
+  const payload: SessionPayload = {
+    version,
     authority: record.authority,
     issuedAt: record.issuedAt,
     expiresAt: record.expiresAt,
   }
+  if (version === 2) {
+    // Mirrors the host: a v2 credential without an operator id is not a credential.
+    if (typeof record.id !== 'string' || record.id === '') return undefined
+    payload.id = record.id
+  }
+  return payload
 }
 
 function isLoopbackHostname(hostname: string): boolean {
@@ -232,6 +243,15 @@ export interface AuthorizeResult {
  * routes treat that as "transport fence only" and say so in the log, because a
  * loopback-only, same-origin request on a machine with no stored secret is the
  * host's own single-user case.
+ *
+ * Both cookie generations are accepted, deliberately. The host's own /api
+ * admission does the same: v1 is the local index session, v2 is a /connect
+ * credential carrying an operator id. They are signed by the same secret and
+ * bound to the same authority, and a remote-API visitor's browser carries the
+ * v2 one — rejecting it would have locked that user out of the panel while the
+ * rest of the app kept working. What is *not* accepted is the host's stricter
+ * rule for the local session (v1 only); that distinction matters for identifying
+ * "the owner at the keyboard", not for proving a shared secret.
  */
 export async function authorizeRequest(
   req: { headers: HeaderBag },

@@ -462,6 +462,12 @@ def run(work: Path, code: str, timeout: int = 900, tag: str | None = None,
                       Path(sys.prefix), Path(sysconfig.get_paths()["purelib"]), work):
                 appcontainer.grant_read(str(d), container)
             appcontainer.grant_readwrite(str(gen), container)
+            # 临时目录不用管：AppContainer 进程的 TEMP/TMP 被 Windows 重定向到
+            # 包容器自己的 C:\Users\<u>\AppData\Local\Packages\<profile>\AC\Temp，
+            # 那个目录本来就可写且与主机隔离。实测（engine/_ac_probe.py 的一次性
+            # 探针）：容器内 print(TEMP) 得到该路径，open(...,'w') 成功。
+            # 所以**不要**为了 tempfile 去授权用户的 %LOCALAPPDATA%\Temp ——
+            # 那会把一个主机可写目录塞进沙箱，白扔掉一层隔离。
             res = appcontainer.run_in_container(
                 [sys.executable, str(script)],
                 cwd=str(gen), name=container, timeout=timeout,

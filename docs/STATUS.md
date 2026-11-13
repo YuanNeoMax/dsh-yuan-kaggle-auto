@@ -1,6 +1,6 @@
 # 项目现状快照
 
-> 最后更新：2026-11-14（审计 17 条修复完成）。
+> 最后更新：2026-11-14（审计 17 条 + 第二轮自审 6 条修复完成）。
 > 这份文件的用途：**新会话接手时，5 分钟读完知道现在在哪、下一步做什么**。
 > 与 `ARCH.md` 的分工：ARCH 讲"结构长什么样"，这里讲"现在什么状态"。
 
@@ -10,15 +10,15 @@
 
 | 项 | 修复前 | 修复后 |
 |---|---|---|
-| TypeScript 测试 | 231 项 | **262 项**（24 文件全通过） |
-| 构建产物 | `lib/index.js` 87 kB / `lib/client.js` 28 kB | 112.86 kB / 32.20 kB，另加 17 个 `.d.ts` |
+| TypeScript 测试 | 231 项 | **302 项**（26 文件全通过） |
+| 构建产物 | `lib/index.js` 87 kB / `lib/client.js` 28 kB | 114.64 kB / 52.23 kB，另加 17 个 `.d.ts` |
 | npm 包内容 | 417 文件 / tarball 1.05 MB（含运行产物） | **152 文件 / 531 kB**，`engine/work/` 零条目 |
 | 面板路由守卫 | 只验 cookie 名前缀 | HMAC 验签 + 过期 + Origin/Host |
-| 新增文件 | — | `src/auth.ts`、`src/slug.ts`、`tsconfig.types.json`、`engine/kauto/quarantine.py`、`engine/tests/test_candidate_env.py`、`docs/AUDIT-FIXES.md` |
+| 新增文件 | — | `src/auth.ts`、`src/slug.ts`、`tsconfig.types.json`、`engine/kauto/quarantine.py`、`engine/tests/test_candidate_env.py`、`engine/tests/test_quarantine.py`、`engine/tests/test_archive_node_path.py`、`tests/slug.test.ts`、`tests/panel-contract.test.ts`、`docs/AUDIT-FIXES.md` |
 
 ### 两个仍然有效的注意点
 
-1. **`pnpm install` 还没跑**。`package.json` 的 devDependencies 已声明 `0.2.2-rc.2` 系列，但 `node_modules` 里仍是旧的 `0.2.1-rc.2`。类型检查因此对宿主 API 的认知落后一个 rc——不影响运行，但跑 `pnpm install` 之后应该复跑一次 `pnpm typecheck`。
+1. **依赖已装上，lockfile 策略仍未定**。`node_modules` 里的 `@deepseek-ai/dsh-tools` 已读回 `0.2.2-rc.2`、`cordis` 读回 `4.1.0`，与声明一致。但仓库里同时有 `package-lock.json`（未入库）和 pnpm 的说明，没有 `pnpm-lock.yaml` 入库——换机器重装出来的树无法与本地逐字对齐。详见 `AUDIT-FIXES.md` 的「依赖与 lockfile」。
 2. **改完源码要 `pnpm build`**。插件以 link 方式装进 desktop profile，`src/` 的改动不会自动出现在运行中的插件里；`lib/` 里的产物才是真正被加载的东西。`npm pack` 会通过 `prepare` 自动构建，但日常开发不会。
 
 ## 一句话
@@ -35,12 +35,12 @@
 | 提交 | 29（全部已推送） |
 | tag | `v0.2.0`、`v0.3.0` |
 | 仓库 | https://github.com/YuanNeoMax/dsh-yuan-kaggle-auto |
-| TypeScript 测试 | **262 项**通过 |
-| 引擎 Python 测试 | **76 项**全绿 |
+| TypeScript 测试 | **302 项**通过（26 文件） |
+| 引擎 Python 测试 | **79 项**全绿（74 PASS + 5 SKIP） |
 | 引擎模块 | 24 个 |
 | CLI 子命令 | 21 个 |
 | `kaggle_*` 工具 | 26 个 |
-| 构建产物 | `lib/index.js` 112.86 kB / `lib/client.js` 32.20 kB，加 17 个 `.d.ts` |
+| 构建产物 | `lib/index.js` 114.64 kB / `lib/client.js` 52.23 kB，加 17 个 `.d.ts` |
 
 四项验证命令（提交前必跑）：
 

@@ -300,9 +300,7 @@ export async function readStatus(
         },
   )
 
-  // Dependencies: file-only check, no import.
-  const depProbe = venvExists ? existsSync(join(paths.venvDir, isWindows() ? 'Scripts' : 'bin', isWindows() ? 'lightgbm.exe' : 'lightgbm')) : false
-  const sitePackages = join(paths.venvDir, isWindows() ? 'Lib' : join('lib', 'python3')) 
+  // Dependencies: file-only check, no import — status must stay cheap.
   const lightgbmInstalled = venvExists
     ? existsSync(join(paths.venvDir, isWindows() ? 'Lib' : 'lib')) &&
       findAnyDir(paths.venvDir, 'lightgbm', 3)
@@ -318,9 +316,6 @@ export async function readStatus(
         : '尚未安装',
     fix: lightgbmInstalled ? undefined : '点「初始化环境」',
   })
-  void depProbe
-  void sitePackages
-
   // Kaggle CLI: the engine's own venv copy first, then the user's pin.
   const kaggleCli = settings.kaggleCliPath.trim() || venvKaggle(paths.venvDir)
   const kaggleCliPresent = existsSync(kaggleCli)
@@ -333,7 +328,6 @@ export async function readStatus(
   })
 
   // Kaggle credentials: file-only probe, values never read.
-  const credDir = join(process.env.DSH_HOME?.trim() || join(homeDir(), '.dsh'), '..')
   const kaggleCreds = kaggleCredentialSummary()
   items.push({
     id: 'kaggle-creds',
@@ -342,8 +336,6 @@ export async function readStatus(
     detail: kaggleCreds.detail,
     fix: kaggleCreds.present ? undefined : '在 Kaggle 账号设置里生成 API Token，或执行 kaggle auth login',
   })
-  void credDir
-
   items.push({
     id: 'llm',
     label: 'LLM 通道',
@@ -362,11 +354,15 @@ export async function readStatus(
     fix: probes.ego?.available ? undefined : '可选：点「安装 ego」让 agent 在必须点按钮时自动接管',
   })
 
+  // Always `ok`: the bridge is optional and `ready` does not depend on it, so
+  // reporting `warn` here would put a red-ish row above rows that do block
+  // setup and inflate the panel's "N 项要处理" count with something that is
+  // not a problem.
   const skillPresent = Boolean(settings.skillBridgeDir.trim() && existsSync(join(paths.skillRoot, 'skills', 'kaggle', 'scripts', 'kaggle_skill.py')))
   items.push({
     id: 'skill-bridge',
     label: 'skill 桥接',
-    level: skillPresent ? 'ok' : 'ok',
+    level: 'ok',
     detail: skillPresent ? paths.skillRoot : '未安装（可选，不影响核心流程）',
   })
 
@@ -391,10 +387,6 @@ function findAnyDir(root: string, name: string, depth: number): boolean {
     if (existsSync(join(root, 'lib', version, 'site-packages', name))) return true
   }
   return false
-}
-
-function homeDir(): string {
-  return process.env.USERPROFILE?.trim() || process.env.HOME?.trim() || '.'
 }
 
 /** Present + which mechanism, never the secret itself. */

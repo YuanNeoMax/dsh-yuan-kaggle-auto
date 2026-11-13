@@ -18,7 +18,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { Settings } from './config.ts'
 import type { ResolvedPaths } from './paths.ts'
 import { runEngine, type RunResult } from './runner.ts'
-import { SLUG_HINT, isSafeSlug } from './slug.ts'
+import { NODE_HINT, SLUG_HINT, isSafeNode, isSafeSlug } from './slug.ts'
 
 export interface ToolDeps {
   settings: () => Settings
@@ -331,6 +331,20 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
     return result({ ok: false, error: SLUG_HINT, slug: raw })
   }
 
+  /**
+   * Same idea for the archived-node id: `kaggle_restore` and `kaggle_oof` pass
+   * it to `archive/<id>`, and `oof` executes the `candidate.py` it finds there,
+   * so `../../x` is both a write outside the work tree and a code-execution
+   * path. Caught here so the sentence names the grammar instead of surfacing
+   * an engine exit code.
+   */
+  const nodeRejection = (args: Record<string, unknown>): ToolResult | undefined => {
+    const raw = args.node
+    if (typeof raw !== 'string' || raw === '') return undefined
+    if (isSafeNode(raw)) return undefined
+    return result({ ok: false, error: NODE_HINT, node: raw })
+  }
+
   const make = (options: {
     name: string
     description: string
@@ -349,7 +363,7 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
       output: { schema: commonOutput, render: textRender },
       timeoutMs: TOOL_TIMEOUT_MS,
       execute: async (args: Record<string, unknown>) => {
-        const rejected = slugRejection(options.parameters, args)
+        const rejected = slugRejection(options.parameters, args) ?? nodeRejection(args)
         if (rejected) return stripUndefined(rejected)
         return stripUndefined(await options.run(args))
       },
@@ -1021,7 +1035,11 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
       // disappeared, which is the only record left after a recursive delete.
       const preview = await invoke(deps, ['prune', String(args.slug ?? ''), '--dry-run'])
       const run = await invoke(deps, [...argv, '--yes'])
-      return result({ ...run, dryRun: false, deleted: run.ok, preview })
+      // No `deleted` field: it used to be `run.ok`, and `ok` only says the
+      // command exited 0 — a competition with nothing to prune answers 0 too,
+      // so the reply claimed a deletion that never happened. `preview` (the
+      // exact list) plus the engine's own output is the honest record.
+      return result({ ...run, dryRun: false, preview })
     },
   })
 

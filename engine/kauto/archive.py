@@ -27,6 +27,7 @@ import shutil
 from pathlib import Path
 
 from . import storage
+from .kapi import safe_node
 
 
 def archive_dir(work: Path) -> Path:
@@ -40,6 +41,10 @@ def archive_node(work: Path, node_id: str, *, code: str | None = None,
     返回 {ok, path, copied, skipped}。
     """
     work = Path(work)
+    # Validated here as well as in cli.main: this is the function that turns the
+    # value into a path (and into `gen_<id>`), so a second door — a test, a future
+    # caller — must not be able to reach outside the work tree with a relative id.
+    node_id = safe_node(node_id)
     dest = archive_dir(work) / node_id
     if dest.exists() and (dest / "meta.json").exists():
         return {"ok": True, "path": str(dest), "copied": [], "skipped": "已归档"}
@@ -102,6 +107,7 @@ def restore_node(work: Path, node_id: str) -> dict:
     这是"回退到某个历史方案"的实现：不改 journal，只换 best_* 指向。
     """
     work = Path(work)
+    node_id = safe_node(node_id)
     src = archive_dir(work) / node_id
     if not src.exists():
         return {"ok": False, "reason": f"没有归档：{src}"}

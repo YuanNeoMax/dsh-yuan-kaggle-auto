@@ -27,3 +27,22 @@ export function isSafeSlug(value: unknown): value is string {
 export const SLUG_HINT =
   'slug 只能由字母、数字、连字符与下划线组成，1-80 字符（例如 titanic）；' +
   '不要带网址前缀或斜杠。'
+
+/**
+ * Archive node ids.
+ *
+ * The journal generates them as 12 hex chars, but `kaggle_restore` and
+ * `kaggle_oof` take the id from a caller, and the engine turns it straight
+ * into `archive/<id>`. `--node ../../x` therefore escapes the work tree, and
+ * `oof` reads and *executes* the `candidate.py` it finds there. Same grammar
+ * as a slug, one short of 64 characters instead of 80.
+ */
+const NODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+
+export function isSafeNode(value: unknown): value is string {
+  return typeof value === 'string' && NODE_PATTERN.test(value)
+}
+
+export const NODE_HINT =
+  '节点 id 只能由字母、数字、连字符与下划线组成，1-64 字符（例如 3f2a9c1b4d5e）；' +
+  '见 work/<slug>/journal.json 里的节点 id。'

@@ -125,6 +125,7 @@ PROBE = [
     "test_leaderboard_cache.py",
     "test_candidate_env.py",
     "test_quarantine.py",
+    "test_archive_node_path.py",
 ]
 
 # 只把这些当作真失败信号。

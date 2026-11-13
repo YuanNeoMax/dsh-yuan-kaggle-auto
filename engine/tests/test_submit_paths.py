@@ -67,8 +67,11 @@ if not skillbridge.SKILL_ROOT.exists():
     raise SystemExit(77)
 _bin = Path(sys.executable).parent
 env = {**os.environ, "PATH": f"{_bin}{os.pathsep}{os.environ.get('PATH','')}"}
+# encoding 必须显式给：这台机器的控制台是 GBK，而 which 的结果往往带中文用户名
+# 路径，text=True 会用 ANSI 代码页解 UTF-8 字节并抛 UnicodeDecodeError。
 r = subprocess.run([sys.executable, "-c", "import shutil;print(shutil.which('kaggle') or 'NONE')"],
-                   cwd=str(skillbridge.SKILL_ROOT), capture_output=True, text=True, env=env)
+                   cwd=str(skillbridge.SKILL_ROOT), capture_output=True, text=True, env=env,
+                   encoding="utf-8", errors="replace")
 found = "kaggle" in (r.stdout or "").lower()
 print(f"   which kaggle: {r.stdout.strip()}")
 results.append(("能找到 kaggle CLI", found))

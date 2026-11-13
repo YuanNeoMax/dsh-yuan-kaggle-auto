@@ -88,6 +88,25 @@ def work_dir(slug: object) -> Path:
     return WORK_DIR / safe_slug(slug)
 
 
+# 归档节点 id 由 journal 生成（uuid4 的前 12 位十六进制），但 `restore --node`
+# 与 `oof --node` 的值来自命令行/工具参数，是外部输入。archive/<node>/ 是它
+# 直接拼出来的路径，所以这里和 slug 一样要有白名单：`--node ../../x` 会把
+# 归档写到工作目录之外，`--node --force` 会被 argparse 当成开关。
+_NODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+NODE_HINT = "节点 id 只能由字母、数字、连字符与下划线组成，1-64 字符（见 journal.json）"
+
+
+def safe_node(node: object) -> str:
+    """校验归档节点 id；不合法就抛 KaggleError。"""
+    if node is None or node == "":
+        raise KaggleError(f"缺少节点 id：{NODE_HINT}")
+    text = str(node)
+    if not _NODE_RE.match(text):
+        raise KaggleError(f"节点 id 不合法：{text!r}。{NODE_HINT}")
+    return text
+
+
 def data_dir(slug: object) -> Path:
     """data/<slug>，先校验再拼接。"""
     return DATA_DIR / safe_slug(slug)

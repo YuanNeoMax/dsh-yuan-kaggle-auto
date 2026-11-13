@@ -78,8 +78,13 @@ def _code_fingerprint() -> str | None:
 
 def _git_commit(cwd: Path) -> str | None:
     try:
+        # This machine runs a GBK console locale: a bare text=True decodes the
+        # child's UTF-8 bytes with the ANSI code page and raises
+        # UnicodeDecodeError instead of returning a commit — and the except
+        # below would then report "no git" for a repo that has one.
         p = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
-                           cwd=str(cwd), capture_output=True, text=True, timeout=10)
+                           cwd=str(cwd), capture_output=True, text=True, timeout=10,
+                           encoding="utf-8", errors="replace")
         return p.stdout.strip() if p.returncode == 0 else None
     except Exception:
         return None

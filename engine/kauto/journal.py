@@ -59,10 +59,6 @@ class Node:
         except (TypeError, ValueError):
             return True
 
-    @property
-    def is_leaf(self) -> bool:
-        return True  # 由 Journal 在 append 时维护，节点自身不知道子节点
-
     def to_dict(self) -> dict:
         d = asdict(self)
         d.pop("created_at", None)
@@ -241,7 +237,15 @@ class Journal:
             in_archive = bool(raw.get("code_in_archive"))
             raw = {k: v for k, v in raw.items()
                    if k in Node.__dataclass_fields__}
-            node = Node(**raw)
+            # A journal.json that is valid JSON but missing `id`/`code` (a hand
+            # edit, or a file from an older layout) used to raise TypeError out
+            # of load(), which the caller reads as "the whole work directory is
+            # broken". Skip the one node instead: the rest of the search history
+            # is still usable.
+            try:
+                node = Node(**raw)
+            except TypeError:
+                continue
             # 保存时代码留了引用，读回时补上正文 —— 否则 debug 拿不到父节点代码，
             # `one_child` 的"重复代码检测"也会失效（父代码为空则永远判"有修改"）。
             if in_archive and not node.code:

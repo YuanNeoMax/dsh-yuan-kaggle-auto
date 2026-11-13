@@ -87,13 +87,73 @@ AppContainer 那条路径另外补了 `environment_block()` —— `CreateProces
 ```bash
 cd D:/mumu/dsh-yuan-kaggle-auto
 npx tsc -p tsconfig.json --noEmit        # 类型
-npx vitest run                           # 24 文件 / 262 项
-PYTHONIOENCODING=utf-8 <venv>/python.exe engine/run_all_tests.py   # 引擎 76 项
+npx vitest run                           # 26 文件 / 302 项
+PYTHONIOENCODING=utf-8 <venv>/python.exe engine/run_all_tests.py   # 引擎 79 项
 npm run build                            # lib/*.js + lib/types/*.d.ts
 ```
 
-本轮实测：类型 clean、vitest **262 项全通过**、构建产出 `lib/index.js` 112.86 kB 与 `lib/client.js` 32.20 kB 加 17 个 `.d.ts`、`npm pack --dry-run` **152 文件**（原 417）且 `engine/work/` 零条目。
+本轮实测：类型 clean、vitest **302 项全通过**（26 文件）、引擎 **79 项全绿**（74 PASS + 5 SKIP，末次 2026-11-14）、构建产出 `lib/index.js` 114.64 kB 与 `lib/client.js` 52.23 kB 加 17 个 `.d.ts`、`npm pack --dry-run` **152 文件**（原 417）且 `engine/work/` 零条目。
 
-## 尚未落地的一件事
+---
 
-`package.json` 的 devDependencies 已升到 `0.2.2-rc.2` 系列，但**还没跑 `pnpm install`**（会改动 `node_modules` 与 lockfile，按约定需要先确认）。在跑之前，`pnpm test` 用的仍是旧的 `0.2.1-rc.2` 类型定义——不影响运行（peerDependencies 声明的是范围），但类型检查对宿主 API 的认知落后一个 rc。
+## 第二轮自审（同日，17 条之后）
+
+17 条修完之后又逐行读了一轮，又找出六处。它们都不是"新功能"，而是同一类问题的**漏项**：
+第一轮修了 slug，没想起 node id；修了 GBK 崩溃，没检查自己新写的测试；面板重做完，
+没检查容器查询是不是真的由宿主生成。
+
+| # | 问题 | 位置 | 修法 |
+|---|---|---|---|
+| R1 | 归档节点 id 未校验（S3 同类漏项） | `engine/kauto/kapi.py`、`archive.py`、`cli.py`、`src/slug.ts`、`src/tools.ts` | 新增 `safe_node()` / `isSafeNode()`，两侧拦截；`archive_node`/`restore_node` 在拼路径前校验 |
+| R2 | `prep.py` 切分三处隐患 | `engine/kauto/prep.py` | `reset_index` 钉住标签=位置；时间列先解析再排序；分层失败的 `ValueError` 降级为随机切分并告警 |
+| R3 | `Node.is_leaf` 恒为 True 且无人使用 | `engine/kauto/journal.py` | 删掉；`load()` 跳过缺字段的节点而不是让整个 `load` 抛 `TypeError` |
+| R4 | `text=True` 未指定编码，在 GBK 控制台抛 `UnicodeDecodeError` | `engine/kauto/manifest.py`、`engine/tests/test_submit_paths.py` | 显式 `encoding="utf-8", errors="replace"` |
+| R5 | `setup.ts` 三处算完就 `void` 的死代码、`skill-bridge` 恒 `ok` 的假分支 | `src/setup.ts` | 删除死变量与无人调用的 `homeDir()`；桥接级别改为字面量并注明理由 |
+| R6 | 面板依赖宿主生成 UnoCSS 容器变体（未证实存在） | `src/client/index.tsx`、`tests/panel-contract.test.ts` | 根节点 `container-type: inline-size` + 原生 `@container` 镜像断点，不依赖宿主 utility |
+
+### R1：为什么 node id 是最危险的那条
+
+`kaggle_restore` 的 `node` 直接进 `archive/<id>`，而 `kaggle_oof` 会把 `archive/<id>/candidate.py`
+**读出来执行**。于是 `--node ../../x` 不只是"文件写到别处"，而是"执行别处的一个 Python 文件"。
+`--node --force` 则被 argparse 当成开关。
+
+节点 id 的真实来源是 `journal.py` 的 `uuid.uuid4().hex[:12]`，但工具参数是调用方给的 ——
+校验必须覆盖"调用方给的那个值"，而不是"我们的生成器产出的值"。
+
+### R2：切分里的三个"看起来对"
+
+- `train.iloc[train_idx]` 配 `train.index`：默认 `RangeIndex` 时两者相等，所以混用标签与位置**看不出来**。
+  一旦有人加一句过滤读取，同样的行就会同时落进 train 与 valid，而 CV 分数会更好看。`reset_index(drop=True)` 把这件事钉死。
+- 时间列直接 `sort_values`：ISO 日期碰巧排对，`3/1/2024` 排错。改成先 `to_datetime(errors="coerce")`，**全部解析成功**才用它排序。
+- `train_test_split(stratify=...)` 在某一类只有 1 个样本时抛 `ValueError`，而 `cli.main` 只捕 `KaggleError`/`SkillError` ——
+  整个命令带 traceback 死掉。现在降级为随机切分，并把原因打进 `split_strategy` 与 stderr。
+
+### R6：容器查询不能假定宿主有 utility 引擎
+
+面板原来写 `@[30rem]:grid-cols-2`。在 DSH 安装目录里搜不到 unocss/tailwind 生成器，
+而宿主自己的样式用 CSS modules + 原生 `@container`。也就是说这套前缀可能**根本不生效**，
+而它失效的样子是"窄侧栏里挤成一列"，看起来像设计选择。
+
+改法：根节点声明 `container-type: inline-size`，断点写成原生 `@container`，每个钩子
+（`data-ykg-actions` 等）都有对应规则。`panel-contract` 里加了两条断言，钩子少一个就红。
+
+## 依赖与 lockfile
+
+`package.json` 的 devDependencies 声明已升到 `0.2.2-rc.2` 系列（cordis 4.1.0 / schemastery 3.19.0），
+`node_modules` 里**已经装上了**：`@deepseek-ai/dsh-tools` 读回 `0.2.2-rc.2`，`@deepseek-ai/cordis` 读回 `4.1.0`。
+所以「声明比生产旧一个 rc」这条已经落地，不是待办。
+
+一个遗留事实：这个仓库里同时存在 `package-lock.json`（npm，未入库）与 pnpm 的说明，
+README 写的是 pnpm。两者都跑过，`node_modules` 是最后一次运行的结果。没有 `pnpm-lock.yaml` 入库，
+这意味着「别人 clone 下来装出来的树」无法与本地逐字对齐。要么补一个 lockfile 入库，
+要么在 README 里明确只支持 npm —— 现在两种说法同时存在，是后来者最容易踩的地方。
+
+## 还没做的事（诚实清单）
+
+1. **视觉确认**：面板的最终外观只能由用户刷新窗口（`Ctrl+R`）加载新的 `lib/client.js` 后看到。
+   本会话试过两条路都走不通：`127.0.0.1:57134` 需要 `dsh web` 的 launch token；
+   `windows restore` 对 DeepSeek Harness 自己的窗口被拒绝。所以这里只有静态审查 + 契约测试，
+   没有"我看过它长这样"的证据。
+2. **`pnpm install`**：当前 `node_modules` 已是新版，但若换机器或用 pnpm 重装，需要重新决定 lockfile 策略（见上）。
+3. **`engine/kauto/{blend,model,iter}.py` 的逐行审**：这三块是算法主体（分别 508 / 684 / 936 行），
+   本轮只审了它们的输入输出契约与 prompt 组装，没有逐行读拟合与搜索逻辑。

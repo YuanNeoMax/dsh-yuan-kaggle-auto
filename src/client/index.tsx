@@ -149,13 +149,59 @@ const LEVEL_TONE: Record<StatusItem['level'], string> = {
   missing: 'text-danger',
 }
 
-/** Actions the panel can start. `label` is also the busy text source. */
-const ACTIONS: Array<{ kind: string; path: string; label: string; primary?: boolean; body?: unknown }> = [
-  { kind: 'setup', path: BASE + '/setup', label: '初始化环境', primary: true, body: { force: false } },
-  { kind: 'doctor', path: BASE + '/doctor', label: '体检' },
-  { kind: 'install-ego', path: BASE + '/install-ego', label: '安装 ego' },
-  { kind: 'install-skill', path: BASE + '/install-skill', label: 'skill 桥接' },
-  { kind: 'smoke', path: BASE + '/smoke', label: '跑通演练' },
+/**
+ * Actions the panel can start. `label` is also the busy text source.
+ *
+ * They are cards, not a button row: five unlabelled buttons put the decision on
+ * a one-word hint, and "初始化环境" vs "体检" is exactly the pair a new reader
+ * cannot tell apart. The hint is the sentence that makes the choice obvious.
+ */
+const ACTIONS: Array<{
+  kind: string
+  path: string
+  label: string
+  hint: string
+  glyph: GlyphName
+  primary?: boolean
+  body?: unknown
+}> = [
+  {
+    kind: 'setup',
+    path: BASE + '/setup',
+    label: '初始化环境',
+    hint: '建 venv、装 pandas 与 lightgbm。只需一次，命中标记后秒回。',
+    glyph: 'bolt',
+    primary: true,
+    body: { force: false },
+  },
+  {
+    kind: 'doctor',
+    path: BASE + '/doctor',
+    label: '体检',
+    hint: '逐项查依赖、凭据、模型通道与隔离层，不动任何东西。',
+    glyph: 'pulse',
+  },
+  {
+    kind: 'smoke',
+    path: BASE + '/smoke',
+    label: '跑通演练',
+    hint: '内置夹具整链跑一遍，不联网、不提交、不耗配额。',
+    glyph: 'play',
+  },
+  {
+    kind: 'install-ego',
+    path: BASE + '/install-ego',
+    label: '安装 ego',
+    hint: '需要点网页按钮的场景交给浏览器工具。',
+    glyph: 'box',
+  },
+  {
+    kind: 'install-skill',
+    path: BASE + '/install-skill',
+    label: 'skill 桥接',
+    hint: '只返回克隆命令由你执行，不自动装。',
+    glyph: 'link',
+  },
 ]
 
 function draftFrom(settings: Settings): Draft {
@@ -217,15 +263,28 @@ export function registerPanel(ctx: ClientContext): void {
  * from the shell's variables, so a theme switch needs no change here.
  */
 const panelCss = [
+  // The panel measures itself, not the window: the settings dialog is roughly 600px inside a wider shell, so a viewport breakpoint would read the wrong number.
+  '[data-ykg-root]{container-type:inline-size}',
+  // Container queries mirrored as plain CSS: whether the host's utility
+  // engine ships the @[30rem]: variant is not something this plugin can
+  // know at build time, and a single-column fallback would waste the
+  // width the settings dialog actually has.
+  '@container (min-width: 30rem){[data-ykg-actions]{grid-template-columns:repeat(2,minmax(0,1fr))}[data-ykg-paths]{grid-template-columns:auto 1fr;column-gap:.75rem}[data-ykg-status-row]{grid-template-columns:16px minmax(6rem,8rem) 1fr}}',
+  '@container (min-width: 52rem){[data-ykg-actions]{grid-template-columns:repeat(3,minmax(0,1fr))}}',
+  '@container (min-width: 24rem){[data-ykg-board-row]{grid-template-columns:auto 1fr;column-gap:.75rem}}',
+  '@container (min-width: 40rem){[data-ykg-log]{max-height:20rem}}',
   '[data-ykg-group] > summary{list-style:none;cursor:pointer}',
   '[data-ykg-group] > summary::-webkit-details-marker{display:none}',
   '[data-ykg-chevron]{transition:transform .18s ease}',
   '[data-ykg-group][open] > summary [data-ykg-chevron]{transform:rotate(90deg)}',
   '[data-ykg-progress]{animation:ykg-slide 1.35s ease-in-out infinite}',
   '@keyframes ykg-slide{0%{transform:translateX(-110%)}100%{transform:translateX(320%)}}',
+  '[data-ykg-live]{animation:ykg-pulse 1.25s ease-in-out infinite}',
+  '@keyframes ykg-pulse{0%,100%{opacity:1}50%{opacity:.25}}',
   '@media (prefers-reduced-motion: reduce){',
   '  [data-ykg-chevron]{transition:none}',
   '  [data-ykg-progress]{animation:none;transform:none;width:38%}',
+  '  [data-ykg-live]{animation:none;opacity:1}',
   '}',
 ].join('\n')
 function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
@@ -248,6 +307,15 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
   dirtyRef.current = dirty
   /** The running job's id, so the panel can cancel it instead of waiting it out. */
   const jobRef = React.useRef('')
+  /**
+   * False once this panel is gone.
+   *
+   * A job poll loop runs up to 2400 ticks of 500 ms (20 minutes) and the reader
+   * can close the settings dialog at any point; without this the loop keeps
+   * asking the host for a job nobody is watching and sets state on an unmounted
+   * component. The job itself keeps running — only the polling stops.
+   */
+  const mountedRef = React.useRef(true)
   const logRef = React.useRef<HTMLPreElement | null>(null)
   const noticeTimer = React.useRef<number | undefined>(undefined)
 
@@ -257,8 +325,12 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
     noticeTimer.current = window.setTimeout(() => setNotice(''), 2400)
   }, [])
 
-  React.useEffect(() => () => {
-    if (noticeTimer.current !== undefined) window.clearTimeout(noticeTimer.current)
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (noticeTimer.current !== undefined) window.clearTimeout(noticeTimer.current)
+    }
   }, [])
 
   const load = React.useCallback(async () => {
@@ -382,6 +454,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
         let offset = 0
         for (let tick = 0; tick < 2400; tick += 1) {
           await new Promise((resolve) => setTimeout(resolve, 500))
+          if (!mountedRef.current) return
           const poll = await ctx.fetch(BASE + '/job?id=' + encodeURIComponent(jobId) + '&offset=' + offset)
           const payload = (await poll.json()) as JobPayload
           if (!payload.ok) {
@@ -400,10 +473,10 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
           }
         }
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : String(cause))
+        if (mountedRef.current) setError(cause instanceof Error ? cause.message : String(cause))
       } finally {
         jobRef.current = ''
-        setBusy((current) => (current === kind ? '' : current))
+        if (mountedRef.current) setBusy((current) => (current === kind ? '' : current))
       }
     },
     [ctx, refreshStatus, flash],
@@ -458,68 +531,85 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
   const ready = status?.ready === true
   const pending = changedFields(saved, draft)
   const running = busy !== '' && busy !== 'leaderboard'
+  // Two counts, one rule: what is still broken is what the reader came to fix,
+  // so it is the number the header leads with when anything is off.
+  const okCount = statusRows.filter((item) => item.level === 'ok').length
+  const blockedCount = statusRows.length - okCount
+  const labelFor = (key: string): string => FIELD_ORDER.find((field) => field.key === key)?.label ?? key
 
   return (
-    <div className="bg-layer border border-line rounded-lg text-label">
-      <div className="px-4 pt-4 pb-3">
+    <div data-ykg-root className="bg-layer border border-line rounded-lg text-label">
+      <div className="px-4 pt-4 pb-4">
         <PanelHeader
           ready={ready}
           probing={status === undefined && error === ''}
           busy={busy !== ''}
           refreshing={refreshing}
+          measured={status !== undefined}
+          okCount={okCount}
+          blockedCount={blockedCount}
           onRefresh={() => void refreshStatus(true)}
         />
       </div>
 
       {running && (
         <div className="h-0.5 w-full overflow-hidden bg-layer-2" role="progressbar" aria-label="任务进行中">
-          <div
-            data-ykg-progress
-            className="h-full w-1/3 rounded-full"
-            style={{ background: 'var(--dsw-alias-button-primary-fill)' }}
-          />
+          <div data-ykg-progress className="h-full w-1/3 rounded-full bg-[var(--dsw-alias-button-primary-fill)]" />
         </div>
       )}
 
       <div className="divide-y divide-line border-t border-line">
         <section className="px-4 py-4">
-          <div className="flex flex-wrap items-center gap-2">
+          <SectionTitle
+            title="开始"
+            note={running ? '有任务在跑，先等它结束或者取消' : '从零到一次提交，按这个顺序点'}
+          />
+          <div data-ykg-actions className="grid grid-cols-1 gap-2 @[30rem]:grid-cols-2 @[52rem]:grid-cols-3">
             {ACTIONS.map((action) => (
-              <Button
+              <ActionCard
                 key={action.kind}
-                label={action.label}
-                variant={action.primary === true ? 'primary' : 'secondary'}
+                action={action}
                 busy={busy === action.kind}
                 disabled={busy !== '' && busy !== action.kind}
                 onClick={() => void runJob(action.kind, action.path, action.body)}
               />
             ))}
-            {running && (
-              <Button label="取消" variant="ghost" busy={false} onClick={() => void cancel()} />
-            )}
           </div>
-          <p className="text-muted text-sm mt-2">
-            初始化会创建独立 venv 并安装 pandas / numpy / scikit-learn / lightgbm / kaggle，只需一次。之后命中标记即秒回。
-          </p>
-          <p className="text-muted text-sm mt-1">
-            「跑通演练」用内置夹具真跑一遍 prepare→baseline→write-sub→validate，
-            不联网、不提交、不消耗配额。第一次用之前先跑它，能确认这条管线在本机确实通。
-          </p>
+          {running && (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Button label="取消任务" variant="ghost" small glyph="stop" busy={false} onClick={() => void cancel()} />
+              <span className="text-muted text-xs min-w-0">
+                取消只停调度；已经在跑的子进程会走完当前这一步。
+              </span>
+            </div>
+          )}
         </section>
 
         <section className="px-4 py-4">
-          <SectionTitle title="状态" note={status === undefined ? '' : ready ? '全部就绪' : '有未就绪项'} />
+          <SectionTitle
+            title="状态"
+            note={
+              status === undefined
+                ? '还没探测过'
+                : blockedCount === 0
+                  ? '全部就绪'
+                  : '有 ' + blockedCount + ' 项要处理'
+            }
+          />
           {statusRows.length === 0 ? (
-            <p className="text-muted text-sm">尚未探测。点「体检」刷新。</p>
+            <EmptyState
+              title="还没体检过"
+              body="点右上角「刷新」，或者先跑一次「体检」，这里会列出依赖、凭据、模型通道与隔离层的实际情况。"
+            />
           ) : (
             <div className="divide-y divide-line">
-              {statusRows.map((item) => (
+              {sortedStatusRows(statusRows).map((item) => (
                 <StatusRow key={item.id} item={item} />
               ))}
             </div>
           )}
           {status && (
-            <dl className="grid grid-cols-1 gap-1 mt-3 text-sm @[30rem]:grid-cols-[auto_1fr] @[30rem]:gap-x-3">
+            <dl data-ykg-paths className="grid grid-cols-1 gap-1 mt-3 text-sm @[30rem]:grid-cols-[auto_1fr] @[30rem]:gap-x-3">
               <dt className="text-muted">工作目录</dt>
               <dd className="text-label break-all">{status.paths.workRoot}</dd>
               <dt className="text-muted">引擎环境</dt>
@@ -541,7 +631,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
               placeholder="比赛标识，如 titanic"
               aria-label="比赛标识"
               spellCheck={false}
-              className="bg-page border border-line rounded-md px-2 py-1 text-sm text-label min-w-0 flex-1 basis-40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent focus-visible:border-accent transition-colors"
+              className={INPUT_CLASS + ' min-w-0 flex-1 basis-40 mt-0'}
             />
             <Button
               label="查询"
@@ -556,6 +646,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
               {(board.rows ?? []).map((row) => (
                 <div
                   key={row.label}
+                  data-ykg-board-row
                   className="grid grid-cols-1 gap-y-0.5 py-1.5 text-sm text-label @[24rem]:grid-cols-[auto_1fr] @[24rem]:gap-x-3"
                 >
                   <span className="text-muted">{row.label}</span>
@@ -570,7 +661,10 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
         </section>
 
         <section className="px-4 py-4">
-          <SectionTitle title="配置" note={writable ? '' : '当前设置只读'} />
+          <SectionTitle
+            title="配置"
+            note={!writable ? '当前设置只读' : pending.length === 0 ? '改动会立刻用于下一次调用' : pending.length + ' 项待保存'}
+          />
           <div>
             {GROUPS.map((group) => (
               <FieldGroup
@@ -579,6 +673,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
                 note={group.note}
                 open={group.open}
                 fields={FIELD_ORDER.filter((field) => field.group === group.id)}
+                changed={pending.filter((key) => FIELD_ORDER.find((field) => field.key === key)?.group === group.id).length}
                 draft={draft}
                 disabled={!writable}
                 onChange={(key, value) => {
@@ -595,7 +690,8 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
         {(log.length > 0 || busy !== '' || error !== '' || notice !== '') && (
           <section className="px-4 py-4">
             <div className="flex items-center gap-2 mb-2 flex-wrap">
-              <div className="text-sm text-muted">日志</div>
+              <span className="text-sm text-label font-medium">日志</span>
+              {busy !== '' && <span data-ykg-live className="shrink-0 rounded-full bg-[var(--dsw-alias-button-primary-fill)]" aria-hidden="true" />}
               <span className="text-muted text-xs min-w-0" aria-live="polite">
                 {busy !== '' ? '运行中' : notice}
               </span>
@@ -619,7 +715,8 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
             )}
             <pre
               ref={logRef}
-              className="bg-page border border-line rounded-md px-2 py-1.5 text-xs font-mono text-label max-h-64 overflow-auto whitespace-pre-wrap break-words"
+              data-ykg-log
+              className="bg-page border border-line rounded-md px-2.5 py-2 text-xs font-mono leading-relaxed text-label max-h-64 overflow-auto whitespace-pre-wrap break-words @[40rem]:max-h-80"
             >
               {log.length === 0 ? '（等待输出…）' : log.join('\n')}
             </pre>
@@ -630,14 +727,29 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
       {dirty && (
         <div
           data-ykg-save
-          className="sticky bottom-0 z-10 flex items-center gap-2 border-t border-line bg-layer-2 px-4 py-2.5 rounded-b-lg"
+          className="sticky bottom-0 z-10 flex items-center gap-3 border-t border-line-2 bg-layer-2 px-4 py-2.5 rounded-b-lg"
         >
-          <span className="text-label text-sm min-w-0">
-            {pending.length === 0 ? '有未保存的修改' : pending.length + ' 项未保存'}
-          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-label text-sm">
+              {pending.length === 0 ? '没有实际改动' : pending.length + ' 项未保存'}
+            </div>
+            {pending.length > 0 && (
+              <div className="text-muted text-xs truncate">
+                {pending.slice(0, 3).map(labelFor).join('、')}
+                {pending.length > 3 ? ' 等 ' + pending.length + ' 项' : ''}
+              </div>
+            )}
+          </div>
           <div className="ml-auto flex items-center gap-1 shrink-0">
             <Button label="还原" variant="ghost" small busy={false} onClick={revert} />
-            <Button label="保存" variant="primary" small busy={false} disabled={!writable} onClick={() => void save()} />
+            <Button
+              label="保存"
+              variant="primary"
+              small
+              busy={false}
+              disabled={!writable || pending.length === 0}
+              onClick={() => void save()}
+            />
           </div>
         </div>
       )}
@@ -659,14 +771,17 @@ function PanelHeader(props: {
   probing: boolean
   busy: boolean
   refreshing: boolean
+  measured: boolean
+  okCount: number
+  blockedCount: number
   onRefresh: () => void
 }): React.ReactElement {
   const tone: StatusItem['level'] = props.probing ? 'missing' : props.ready ? 'ok' : 'warn'
-  const label = props.probing ? '探测中' : props.ready ? '就绪' : '待初始化'
+  const label = props.probing ? '探测中' : props.ready ? '就绪' : props.measured ? '待补齐' : '未探测'
   return (
     <div className="flex items-start gap-3">
       <span
-        className="shrink-0 w-6 h-6 mt-0.5 text-label"
+        className="shrink-0 w-7 h-7 mt-0.5 text-label"
         aria-hidden="true"
         style={{
           background: 'currentColor',
@@ -685,8 +800,21 @@ function PanelHeader(props: {
         <p className="text-muted text-sm mt-0.5">
           下载数据、切分验证集、跑基线、LLM 迭代特征、融合、校验、提交、读回榜分，全流程交给 AI。
         </p>
+        {props.measured && (
+          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+            <span className="inline-flex items-center gap-1 text-muted">
+              <span className="text-label tabular-nums">{props.okCount}</span> 项就绪
+            </span>
+            <span className="inline-flex items-center gap-1 text-muted">
+              <span className={props.blockedCount === 0 ? 'text-label tabular-nums' : 'text-warn tabular-nums'}>
+                {props.blockedCount}
+              </span>
+              项待处理
+            </span>
+          </div>
+        )}
       </div>
-      <Button label="刷新" variant="ghost" small busy={props.refreshing} disabled={props.busy} onClick={props.onRefresh} />
+      <Button label="刷新" variant="ghost" small glyph="pulse" busy={props.refreshing} disabled={props.busy} onClick={props.onRefresh} />
     </div>
   )
 }
@@ -700,14 +828,80 @@ function SectionTitle({ title, note }: { title: string; note: string }): React.R
   )
 }
 
-function StatusRow({ item }: { item: StatusItem }): React.ReactElement {
+/**
+ * One action, as a card.
+ *
+ * The whole card is the button: a hint paragraph that sits outside the hit
+ * area is a hint the reader has to aim next to. It is a real <button> with
+ * two lines of text, so keyboard and screen-reader users get the label and the
+ * explanation together instead of a bare verb.
+ */
+function ActionCard(props: {
+  action: (typeof ACTIONS)[number]
+  busy: boolean
+  disabled: boolean
+  onClick: () => void
+}): React.ReactElement {
+  const primary = props.action.primary === true
+  const border = primary ? 'border-line-2 bg-layer-2' : 'border-line bg-page'
   return (
-    <div className="grid grid-cols-[16px_1fr] gap-x-3 gap-y-0.5 py-2 @[30rem]:grid-cols-[16px_8rem_1fr]">
+    <button
+      type="button"
+      onClick={props.onClick}
+      disabled={props.disabled}
+      aria-busy={props.busy}
+      className={
+        'group flex min-w-0 items-start gap-2 rounded-md border px-3 py-2.5 text-left transition-colors duration-150 ' +
+        'hover:bg-hover disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ' +
+        border
+      }
+    >
+      <span
+        className={(primary ? 'text-label ' : 'text-muted ') + 'shrink-0 mt-0.5 w-4 h-4'}
+        data-ykg-glyph={props.busy ? 'spin' : props.action.glyph}
+        aria-hidden="true"
+      />
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm text-label">{props.action.label}</span>
+        <span className="mt-0.5 block text-xs text-muted break-words">{props.action.hint}</span>
+      </span>
+    </button>
+  )
+}
+
+/** What a section says before it has anything to say. */
+function EmptyState(props: { title: string; body: string }): React.ReactElement {
+  return (
+    <div className="rounded-md border border-line bg-page px-3 py-3">
+      <div className="text-sm text-label">{props.title}</div>
+      <p className="mt-1 text-xs text-muted break-words">{props.body}</p>
+    </div>
+  )
+}
+
+/**
+ * Broken first, then missing, then fine.
+ *
+ * A status list sorted by how the host happens to assemble it puts two green
+ * rows above the one red row the reader opened the panel to see.
+ */
+const LEVEL_ORDER: Record<StatusItem['level'], number> = { missing: 0, warn: 1, ok: 2 }
+
+function sortedStatusRows(items: StatusItem[]): StatusItem[] {
+  return [...items].sort((a, b) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level])
+}
+
+function StatusRow({ item }: { item: StatusItem }): React.ReactElement {
+  // What was measured, then what to do about it — one grey is how a fix line
+  // turns into noise the reader skips next to the fact it belongs to.
+  const fixable = item.level !== 'ok' && item.fix !== undefined && item.fix !== ''
+  return (
+    <div data-ykg-status-row className="grid grid-cols-[16px_1fr] gap-x-3 gap-y-0.5 py-2 @[30rem]:grid-cols-[16px_minmax(6rem,8rem)_1fr]">
       <span className={LEVEL_TONE[item.level]} data-ykg-glyph={LEVEL_GLYPH[item.level]} aria-hidden="true" />
-      <span className="text-label text-sm">{item.label}</span>
-      <span className="text-muted text-sm break-words @[30rem]:col-start-3">
-        {item.detail ?? ''}
-        {item.level !== 'ok' && item.fix ? <> · {item.fix}</> : null}
+      <span className="text-label text-sm break-words">{item.label}</span>
+      <span className="min-w-0 text-sm break-words @[30rem]:col-start-3">
+        <span className={item.level === 'ok' ? 'text-muted' : 'text-label'}>{item.detail ?? ''}</span>
+        {fixable ? <span className="text-muted"> · {item.fix}</span> : null}
       </span>
     </div>
   )
@@ -718,16 +912,22 @@ function FieldGroup(props: {
   note: string
   open: boolean
   fields: typeof FIELD_ORDER
+  changed: number
   draft: Draft
   disabled: boolean
   onChange: (key: keyof Settings, value: string | boolean | number) => void
 }): React.ReactElement {
   return (
     <details data-ykg-group open={props.open} className="group border-t border-line first:border-t-0">
-      <summary className="flex items-center gap-2 py-2 px-1 -mx-1 rounded-md hover:bg-hover">
+      <summary className="flex items-center gap-2 py-2 px-1 -mx-1 rounded-md hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
         <span data-ykg-chevron className="shrink-0 text-muted" data-ykg-glyph="arrow" aria-hidden="true" />
-        <span className="text-sm text-label font-medium">{props.title}</span>
-        <span className="text-muted text-xs min-w-0 truncate">{props.note}</span>
+        <span className="shrink-0 text-sm text-label font-medium">{props.title}</span>
+        {props.changed > 0 && (
+          <span className="shrink-0 rounded-full border border-line-2 px-1.5 text-xs text-label tabular-nums">
+            {'改 ' + props.changed}
+          </span>
+        )}
+        <span className="min-w-0 flex-1 truncate text-right text-xs text-muted">{props.note}</span>
       </summary>
       <div className="grid grid-cols-1 gap-3 pb-3 pt-1 @[34rem]:grid-cols-2">
         {props.fields.map((field) => (
@@ -747,8 +947,9 @@ function FieldGroup(props: {
 }
 
 const INPUT_CLASS =
-  'bg-page border border-line rounded-md px-2 py-1 text-sm text-label w-full disabled:opacity-60 ' +
-  'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent focus-visible:border-accent transition-colors'
+  'bg-page border border-line rounded-md px-2.5 py-1.5 text-sm text-label w-full disabled:opacity-60 ' +
+  'hover:border-line-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ' +
+  'focus-visible:border-accent transition-colors'
 
 function Field(props: {
   label: string
@@ -885,6 +1086,8 @@ function Button(props: {
   variant?: 'primary' | 'secondary' | 'ghost'
   disabled?: boolean
   small?: boolean
+  /** Optional leading icon; while busy it is replaced by the spinner. */
+  glyph?: GlyphName
 }): React.ReactElement {
   const variant = props.variant ?? 'secondary'
   const size = props.small === true ? 'px-2 py-1 text-xs' : 'px-3 py-1.5 text-sm'
@@ -894,6 +1097,7 @@ function Button(props: {
       : variant === 'ghost'
         ? 'border border-transparent text-muted hover:text-label hover:bg-hover'
         : 'border border-line-2 text-label hover:bg-hover'
+  const icon = props.busy ? 'spin' : props.glyph
   return (
     <button
       type="button"
@@ -902,11 +1106,11 @@ function Button(props: {
       aria-busy={props.busy}
       className={
         'inline-flex items-center gap-1.5 rounded-md transition-colors duration-150 disabled:opacity-50 ' +
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ' +
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent active:translate-y-px ' +
         size + ' ' + tone
       }
     >
-      {props.busy && <span className="text-current" data-ykg-glyph="spin" aria-hidden="true" />}
+      {icon !== undefined && <span className="shrink-0 text-current" data-ykg-glyph={icon} aria-hidden="true" />}
       {props.label}
     </button>
   )

@@ -308,6 +308,12 @@ def prepare(slug: str, valid_frac: float = 0.2, seed: int = 42, local_dir: str |
 
     str_dtype = {id_name: str} if id_name else None
     train = pd.read_csv(paths["train"], low_memory=False, dtype=str_dtype)
+    # Index labels must equal row positions: every branch below builds its split
+    # from `train.index` and then slices with `iloc`. With read_csv's default
+    # RangeIndex those coincide, so a label/position mix-up stays invisible —
+    # until one filtered read is added and the two silently diverge, which would
+    # put the SAME rows in train and valid. Pinned here instead.
+    train = train.reset_index(drop=True)
     # test 也提前读进来 —— `infer_schema` 需要用它判断 sample 首列是否真的
     # 存在于数据里（digit-recognizer 的 ImageId 只出现在 test/sample，不在 train）。
     test = (pd.read_csv(paths["test"], low_memory=False, dtype=str_dtype)
@@ -355,7 +361,18 @@ def prepare(slug: str, valid_frac: float = 0.2, seed: int = 42, local_dir: str |
     n_valid = max(1, int(n * valid_frac))
 
     if strategy == "time" and by in train.columns:
-        order = train.sort_values(by).index.to_numpy()
+        # `sort_values` on a raw date string sorts by its characters: ISO dates
+        # happen to sort correctly, `3/1/2024` does not. Parsing first is only
+        # safe when every value parses, so the column is used as a fallback.
+        key = train[by]
+        try:
+            parsed = pd.to_datetime(key, errors="coerce", format="mixed")
+        except (ValueError, TypeError):
+            parsed = key
+        if isinstance(parsed, pd.Series) and parsed.notna().all():
+            key = parsed
+            split_info["time_parsed"] = True
+        order = train.assign(__kauto_key=key).sort_values("__kauto_key").index.to_numpy()
         valid_idx, train_idx = order[-n_valid:], order[:-n_valid]
     elif strategy == "group" and by in train.columns:
         # 整组进验证集：同一实体不会同时出现在两边
@@ -374,9 +391,20 @@ def prepare(slug: str, valid_frac: float = 0.2, seed: int = 42, local_dir: str |
         train_idx = train.index[~mask].to_numpy()
     elif strategy == "stratified" and by in train.columns:
         from sklearn.model_selection import train_test_split
-        train_idx, valid_idx = train_test_split(
-            train.index.to_numpy(), test_size=valid_frac,
-            random_state=seed, stratify=train[by])
+        try:
+            train_idx, valid_idx = train_test_split(
+                train.index.to_numpy(), test_size=valid_frac,
+                random_state=seed, stratify=train[by])
+        except ValueError as exc:
+            # Stratification needs >= 2 members per class. A competition with a
+            # rare label makes sklearn raise, and an uncaught ValueError escapes
+            # cli.main's KaggleError/SkillError handlers — the whole command
+            # dies with a traceback instead of telling the user to use
+            # --split random. Recorded in the split info so prepare can say so.
+            split_info["stratify_error"] = str(exc)[:200]
+            rng = np.random.default_rng(seed)
+            idx = rng.permutation(n)
+            valid_idx, train_idx = idx[:n_valid], idx[n_valid:]
     else:
         rng = np.random.default_rng(seed)
         idx = rng.permutation(n)
@@ -488,6 +516,14 @@ def prepare(slug: str, valid_frac: float = 0.2, seed: int = 42, local_dir: str |
               f"旧派生产物：{', '.join(stale[:6])}{'…' if len(stale) > 6 else ''}",
               file=__import__("sys").stderr)
         print("        这些产物基于旧切分，混用会得到对不上的结果。需要重跑 baseline。",
+              file=__import__("sys").stderr)
+
+    # The fallback above is not silent: a stratified split that had to become
+    # random changes what CV means, and the reader of this block is a model
+    # deciding whether to trust the next number.
+    if split_info.get("stratify_error"):
+        print("[kauto] ⚠ 分层切分失败（某类样本少于 2 个），已退化为随机切分；"
+              "这次 CV 不再按类别等比。" + split_info["stratify_error"],
               file=__import__("sys").stderr)
 
     meta["split_fingerprint"] = new_fp

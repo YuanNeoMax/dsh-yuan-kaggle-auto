@@ -129,9 +129,16 @@ export function readBody(req: RouteRequest, timeoutMs = 5_000): Promise<Record<s
   return new Promise((resolve, reject) => {
     let text = ''
     let settled = false
+    // The timer must not outlive the read: one per request, five seconds each,
+    // is a slow leak in a panel that polls every 500 ms.
+    const timer = setTimeout(() => { done() }, timeoutMs)
+    const finish = (): void => {
+      settled = true
+      clearTimeout(timer)
+    }
     const done = (): void => {
       if (settled) return
-      settled = true
+      finish()
       if (!text.trim()) {
         resolve({})
         return
@@ -150,13 +157,18 @@ export function readBody(req: RouteRequest, timeoutMs = 5_000): Promise<Record<s
       // that parses to `{}` — a silent "you sent nothing". Overflow is an
       // error the caller must see, not a fallback.
       if (text.length > BODY_LIMIT) {
-        settled = true
+        finish()
         reject(new BodyTooLarge())
       }
     });
     req.on?.('end', done)
-    req.on?.('error', done)
-    setTimeout(done, timeoutMs)
+    // An error mid-body means the JSON never arrived in full; resolving an
+    // empty object here would report "you sent nothing" for a broken stream.
+    req.on?.('error', (error: unknown) => {
+      if (settled) return
+      finish()
+      reject(error instanceof Error ? error : new Error(String(error)))
+    })
   })
 }
 

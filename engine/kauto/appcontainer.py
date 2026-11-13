@@ -292,7 +292,6 @@ def run_in_container(argv: list[str], *, cwd: str | None = None,
     except Exception:
         pass
 
-    out_f.seek(0) if False else None
     k32.CloseHandle(wintypes.HANDLE(out_h))
     k32.CloseHandle(wintypes.HANDLE(err_h))
     try:

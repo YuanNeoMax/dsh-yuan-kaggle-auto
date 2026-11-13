@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { isSafeSlug, SLUG_HINT } from '../src/slug.ts'
+import { isSafeNode, isSafeSlug, NODE_HINT, SLUG_HINT } from '../src/slug.ts'
 
 /**
  * The slug reaches three places that each punish a bad value differently:
@@ -210,3 +210,40 @@ print(sorted(p.name for p in tmp.rglob('*') if p.is_file()))
     expect(listing).not.toContain('escaped.txt')
   })
 })
+
+describe('isSafeNode', () => {
+  // The journal writes 12 hex chars, but restore/oof take the id from a caller
+  // and the engine joins it onto 'archive/'. These are the shapes that would
+  // land outside that directory or be read as an argv switch.
+  it('accepts what the journal generates', () => {
+    for (const ok of ['3f2a9c1b4d5e', 'n1', 'node-7', 'a', 'A_b-9', 'a'.repeat(64)]) {
+      expect(isSafeNode(ok), ok).toBe(true)
+    }
+  })
+
+  it('rejects a node id that walks out of the archive directory', () => {
+    for (const bad of ['../../etc', '..', '.', 'a/../b', 'a\\b', '/abs', 'C:\\x', 'sub/dir', '']) {
+      expect(isSafeNode(bad), bad).toBe(false)
+    }
+  })
+
+  it('rejects values argparse would read as a switch', () => {
+    for (const bad of ['--force', '-n', '--node=1', '-']) {
+      expect(isSafeNode(bad), bad).toBe(false)
+    }
+  })
+
+  it('rejects pasted whitespace and over-long ids', () => {
+    expect(isSafeNode(' node1')).toBe(false)
+    expect(isSafeNode('node1 ')).toBe(false)
+    expect(isSafeNode('a'.repeat(65))).toBe(false)
+    expect(isSafeNode(42)).toBe(false)
+    expect(isSafeNode(null)).toBe(false)
+  })
+
+  it('names the grammar and where a real id can be found', () => {
+    expect(NODE_HINT).toContain('journal.json')
+    expect(NODE_HINT).toContain('64')
+  })
+})
+

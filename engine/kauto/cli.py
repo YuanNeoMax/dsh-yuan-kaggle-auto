@@ -736,8 +736,11 @@ def cmd_oof(args) -> int:
         targets.append((nid, a, r))
 
     if args.node:
-        targets = [t for t in targets if t[0] == args.node] or [
-            (args.node, work / "archive" / args.node, {})]
+        # 归一化过了（见 main），但这里再走一次：这一行的路径会决定读哪个
+        # candidate.py 去执行，是整条链上最不能含糊的一处。
+        node = kapi.safe_node(args.node)
+        targets = [t for t in targets if t[0] == node] or [
+            (node, work / "archive" / node, {})]
 
     print(f"[oof] 待补 {len(targets)} 个节点，folds={args.folds}")
     if not targets:
@@ -1319,6 +1322,13 @@ def main(argv: list[str] | None = None) -> int:
         _raw_slug = getattr(args, "slug", None)
         if _raw_slug is not None:
             args.slug = kapi.safe_slug(_raw_slug)
+        # `--node` 和 slug 是同一类值：它同样直接拼进 archive/<node>/，
+        # 于是 `--node ../../x` 能把 `archive` 换成任意目录 —— 而 oof 会
+        # 读那里的 candidate.py 并**执行**它。归一化与 slug 放在同一处，
+        # 子命令内部就不会有一处漏掉。
+        _raw_node = getattr(args, "node", None)
+        if _raw_node is not None:
+            args.node = kapi.safe_node(_raw_node)
         return args.fn(args)
     except kapi.KaggleError as e:
         print(f"[kauto] {e}", file=sys.stderr)
