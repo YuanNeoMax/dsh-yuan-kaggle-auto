@@ -30,6 +30,9 @@ ENV/
 engine/**/data/
 engine/**/work/
 engine/**/reports/
+# 从仓库根直接跑 engine/tests/*.py 时，测试里的相对路径 Path("work/...")
+# 会落在仓库根（cwd=engine 时才落进 engine/work/）。实测踩到过一次。
+/work/
 engine/.pytest_cache/
 
 # ── 测试与工具缓存 ──────────────────────────────────────────────────────────

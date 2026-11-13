@@ -30,7 +30,7 @@ class SubmissionInvalid(RuntimeError):
 
 
 def check(out: pd.DataFrame, sample: pd.DataFrame | None, id_col: str,
-          test: pd.DataFrame, min_classes: int = 2,
+          test: pd.DataFrame | None, min_classes: int = 2,
           rules: dict | None = None) -> dict:
     problems: list[str] = []
 
@@ -44,8 +44,11 @@ def check(out: pd.DataFrame, sample: pd.DataFrame | None, id_col: str,
         if first in out.columns:
             a = out[first].astype(str).to_numpy()
 
-            # 与 test.csv 对齐（防止顺序错位）
-            if first in test.columns or id_col in test.columns:
+            # 与 test.csv 对齐（防止顺序错位）。test 为 None 表示本地没有
+            # test.csv —— 此时**跳过**这条，而不是拿 submission 自己跟自己比。
+            # 旧调用点传的是 `test or out`，那条比较恒真、看起来 PASS 其实什么
+            # 都没查过。
+            if test is not None and (first in test.columns or id_col in test.columns):
                 tcol = first if first in test.columns else id_col
                 b = test[tcol].astype(str).to_numpy()
                 if len(a) == len(b) and not np.array_equal(a, b):
@@ -152,7 +155,11 @@ def check(out: pd.DataFrame, sample: pd.DataFrame | None, id_col: str,
                 v = pd.to_numeric(out[val_cols_present[0]], errors="coerce")
                 arr = v.to_numpy(dtype=float)
                 finite = arr[np.isfinite(arr)]
-                if finite.size and (finite.min() < lo or finite.max() > hi):
+                # 浮点容差：clip 过的概率列偶尔落在 1.0000000000000002，
+                # 那是 float32 转 float64 的表示误差，不是违规值。真要违规的
+                # （1.5、-0.2）依然会被拦住。
+                eps = 1e-9 * max(1.0, abs(lo), abs(hi))
+                if finite.size and (finite.min() < lo - eps or finite.max() > hi + eps):
                     official.append(
                         f"评测页要求取值在 [{lo}, {hi}]，实际 "
                         f"[{float(finite.min()):.4g}, {float(finite.max()):.4g}]")

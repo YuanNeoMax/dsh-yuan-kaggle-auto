@@ -285,9 +285,13 @@ def cmd_submit(args) -> int:
     if skillbridge.available()["vendored"]:
         v = skillbridge.validate(sub, sample if sample.exists() else None, args.slug)
         print(v["output"])
-        if not v["passed"] and args.yes:
-            print("[kauto] 形状校验未通过，已拒绝提交。")
-            return 3
+        if not v["passed"]:
+            if args.yes:
+                print("[kauto] 形状校验未通过，已拒绝提交。")
+                return 3
+            # 预演不因形状失败而报错（下面还有截止检查要展示），但必须说清
+            # "预演通过"不等于"能提交" —— 否则退出码 2 会被读成绿灯。
+            print("[kauto] 注意：形状校验未通过；加 --yes 会被这条拦下。")
 
     # ── 截止检查：放在 --yes 判断**之前** ──────────────────────────────────
     #

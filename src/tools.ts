@@ -103,20 +103,23 @@ export function fromRun(run: RunResult, extra: Record<string, unknown> = {}): To
       ? (value as Record<string, unknown>)
       : undefined
 
+  // ok 写在展开之后：引擎的 JSON 里也有一个 ok（`run` 现在会带），
+  // 谁在后面谁赢。判定成功与否的唯一依据是退出码，所以由退出码决定的
+  // ok 必须最后写，否则 exit 2 + {"ok": true} 这种组合会翻成成功。
   if (run.ok) {
-    if (structured) return { ok: true, ...structured, ...extra }
+    if (structured) return { ...structured, ...extra, ok: true }
     return { ok: true, stdout: run.stdout.trim() || undefined, value: value === undefined ? undefined : value, ...extra }
   }
 
   return {
-    ok: false,
     error: run.error ?? 'engine 调用失败',
     exitCode: run.exitCode,
+    stderr: run.stderr.trim().slice(0, 1200) || undefined,
+    stdout: run.stdout.trim().slice(-400) || undefined,
     // Engine-provided structure wins over raw text: `steps` says which stage
     // failed, `stderr` only says something broke.
     ...(structured ?? {}),
-    stderr: run.stderr.trim().slice(0, 1200) || undefined,
-    stdout: run.stdout.trim().slice(-400) || undefined,
+    ok: false,
     ...extra,
   }
 }
@@ -1003,7 +1006,7 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
   make({
     name: 'kaggle_prune',
     description:
-      '清理无用的 gen_* 候选目录（保留已归档与当前 best）。默认只列清单；dryRun:false + confirm:true 才真删。',
+      '清理无用的 gen_* 候选目录（保留已归档与当前 best）。默认只列清单；dryRun:false + confirm:true 才真删。返回里有 removed（真删掉几个）与 freed_bytes。',
     parameters: {
       slug: slugParam.slug,
       dryRun: { type: 'boolean', description: 'Default true: only list what would be deleted.' },

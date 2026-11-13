@@ -87,12 +87,12 @@ AppContainer 那条路径另外补了 `environment_block()` —— `CreateProces
 ```bash
 cd D:/mumu/dsh-yuan-kaggle-auto
 npx tsc -p tsconfig.json --noEmit        # 类型
-npx vitest run                           # 26 文件 / 302 项
-PYTHONIOENCODING=utf-8 <venv>/python.exe engine/run_all_tests.py   # 引擎 79 项
+npx vitest run                           # 26 文件 / 319 项
+PYTHONIOENCODING=utf-8 <venv>/python.exe engine/run_all_tests.py   # 引擎 86 项
 npm run build                            # lib/*.js + lib/types/*.d.ts
 ```
 
-本轮实测：类型 clean、vitest **302 项全通过**（26 文件）、引擎 **79 项全绿**（74 PASS + 5 SKIP，末次 2026-11-14）、构建产出 `lib/index.js` 114.64 kB 与 `lib/client.js` 52.23 kB 加 17 个 `.d.ts`、`npm pack --dry-run` **152 文件**（原 417）且 `engine/work/` 零条目。
+本轮实测：类型 clean、vitest **319 项全通过**（26 文件）、引擎 **86 项全绿**（81 PASS + 5 SKIP，末次 2026-11-14）、构建产出 `lib/index.js` 114.64 kB 与 `lib/client.js` 53.86 kB 加 17 个 `.d.ts`、`npm pack --dry-run` **152 文件**（原 417）且 `engine/work/` 零条目。数字随每一轮自审更新，看最新一段为准。
 
 ---
 
@@ -155,5 +155,129 @@ README 写的是 pnpm。两者都跑过，`node_modules` 是最后一次运行�
    `windows restore` 对 DeepSeek Harness 自己的窗口被拒绝。所以这里只有静态审查 + 契约测试，
    没有"我看过它长这样"的证据。
 2. **`pnpm install`**：当前 `node_modules` 已是新版，但若换机器或用 pnpm 重装，需要重新决定 lockfile 策略（见上）。
-3. **`engine/kauto/{blend,model,iter}.py` 的逐行审**：这三块是算法主体（分别 508 / 684 / 936 行），
-   本轮只审了它们的输入输出契约与 prompt 组装，没有逐行读拟合与搜索逻辑。
+3. **算法主体的逐行审**：`iter.py`（936 行）已逐行读完；`model.py`（684 行）与 `blend.py`（508 行）
+   在第三轮里读完并据此修了 R7–R11 六处。仍未逐行读的是 `cli.py` 的子命令体（1306 行里已读
+   `main`、`cmd_oof`、`cmd_iterate`、`cmd_run`、`cmd_submit` 与各 `add_argument`），其余子命令只有契约级审。
+4. **引擎测试仍依赖 cwd**：`engine/tests/*.py` 里的路径写的是 `Path("work/demo-comp")` 这种相对形式，
+   `run_all_tests.py` 会把 cwd 设成 `engine/` 所以正常；但直接 `python engine/tests/test_x.py` 从仓库根跑，
+   相对路径就落到仓库根（实测在 `<仓库根>/work` 留下过 `gen_s_leak_*` 四个目录）。本轮只做了部分收敛：
+   `engine/tests/_layout_guard.py` 新增 `probe()`，`needs_file` / `needs_dir` 会同时试 cwd 与 `engine_root()`；
+   `.gitignore` 补了根 `/work/` 兜底。**仍有 20 余处测试直接 `Path("work/...")` 不经过 needs_file**，
+   彻底修法是把它们统一换成 `probe("work/demo-comp")`，但那是 20 多个文件、且改动本身不产生行为差异，
+   没在本轮做。
+---
+
+## 第三轮自审（同日，进一步读算法主体）
+
+上表「还没做的事」第 3 条这次真的做了：`engine/kauto/blend.py` 与 `model.py` 的拟合、编码、
+提交路径逐行读完。结果是**六处能在真实比赛上直接炸掉的缺陷**，其中三处属于
+"跑完十几分钟重训之后才报错"的那一类。
+
+| # | 问题 | 位置 | 修法 |
+|---|---|---|---|
+| R7 | 等频列的频次编码必然退化（两档各 50% -> 都映射成 0.5 -> 判为常数）→ 一个真实可用特征被当噪声丢掉 | `engine/kauto/model.py` `build_matrix` | 新增 `ordinal` 通道：频次编码退化但原始 `nunique>=2` 的列改序数编码保留；report 增加 `categorical_ordinal` / `categorical_ordinal_levels` |
+| R8 | 判据顺序错：先判 `distinct` 后判覆盖率，`Name` 这种每行唯一的列会先被当成"等频列"；且待预测侧**整列缺席**时裸下标 `df[c]` 直接 KeyError | `engine/kauto/model.py` `build_matrix` | 覆盖率先判；`feats` 之后先剔除 holdout 里不存在的列并记「待预测侧没有这一列」 |
+| R9 | 多分类提交写死 `predict_proba(Xtest)[:, 1]`（第 2 类的概率进单列提交）；`sample` 只有 id 一列时 `sample.columns[1]` 抛 IndexError —— 两处都在全量重训之后 | `engine/kauto/model.py` `write_submission` | 改成 `want_proba and len(cats) == 2` 才取 `[:, 1]`，否则 `decode()`；组装 submission 前检查 `len(sample.columns) >= 2`，否则退回 `target` 列名 |
+| R10 | `blend` 里 `_ylab` 全文件从未赋值（三处使用）→ 只要有 >=2 个候选走到贪心就 `NameError`；回归任务还先撞上 `y` 的 `UnboundLocalError` | `engine/kauto/blend.py` | 分类/回归两条分支都赋 `y`；`usable[:top_k]` 之后定义 `_ylab = np.asarray(usable[0]["_y"])` |
+| R11 | 多分类候选是 N×K 概率矩阵，`ravel()` 后长度 N·K 永远对不上标签 → **整池被静默剔光**，而 reason 只说"长度对不齐" | `engine/kauto/blend.py` `blend` | 无可用候选时识别"长度是标签长度整数倍"的候选，reason 点明"多分类概率矩阵当前不支持融合"，并回 `matrix_candidates` |
+| R12 | 面板保存栏只说「3 项未保存」不说哪三项；按钮点击目标 24px 高（WCAG 2.5.8 下限） | `src/client/index.tsx`、`tests/panel-contract.test.ts` | 新增 `pendingNames` 并在条内列出前三个字段名 + `title` 全量；Button 尺寸抬到 `px-3 py-2` / `px-2.5 py-1.5`，secret 显隐按钮同步；契约测试加两断言 |
+
+### R7：为什么"编码退化"不等于"这列没用"
+
+频次编码把每个取值映射成它在参考分布里的占比。两个取值各占 50% 时，两档都被映射成 0.5，
+编码后的列成了常数，判据（`nunique < 2`）说它退化。但列本身有信息，是**这套编码表达不了**。
+旧逻辑据此丢列，等于因为选错编码器而删掉一个真实特征。
+
+正确做法不是放宽判据（那会把 `Name` 那种纯 ID 也留下），而是换编码：排序后给整数
+（序数编码），两档 -> 0/1，未见取值仍为 NaN。于是"退化即丢弃"被拆成三条路：
+频次编码正常 / 序数编码兜底 / 两条判据都不满足才丢。
+
+### R8：判据顺序本身就是缺陷
+
+`Name`（891 行 891 个不同值）频次编码后也是常数，它和等频列在"编码后 distinct"这个维度上
+完全一样。区分它们的唯一办法是覆盖率：`Name` 在待预测侧 100% 未见过，等频列通常见过。
+所以必须**先判覆盖率再判 distinct**；反过来就会把 `Name` 送进序数编码，
+训练集每个名字一个整数、测试集全 NaN，白占一列。
+
+### R10：为什么这类 bug 能活这么久
+
+`blend` 的提前返回门很严：候选不足 2 个、相关性全 >0.90、融合不敌最优单模，任何一条都直接返回。
+于是 `_ylab` 这行缺失**只在真有两个互补候选时才触发** —— 而那正是融合唯一有用的场景。
+平时跑例子永远走不到，一跑真比赛就 `NameError`。修复后新增 `engine/tests/test_blend_runs.py`，
+用 mock 把两个互补候选直接喂进贪心与权重扫描两条路径。
+
+### 这一轮的三个"跑完才炸"
+
+R9 的两处与 R10 的一处，失败点都在**全量重训之后**（digit-recognizer 是 10 分钟量级）。
+共同外形是"把最终产物组装写成一行嵌套表达式，而这一行没有测试"。
+新增的三个测试（`test_submit_shapes.py`、`test_blend_runs.py`、`test_missing_columns.py`）
+都先构造会让旧代码抛异常的最小输入，再断言新行为。
+
+---
+
+## 第四轮自审（同日，校验器与"看起来成功了"的那一类）
+
+这一轮的共同主题是**输出说谎**：代码回了一个看起来像结论的值，而它背后没有证据。
+
+| # | 问题 | 位置 | 修法 |
+|---|---|---|---|
+| R13 | `check()` 的 `test` 参数被旧调用点传成 `test or out`，两侧同一份数据 → id 对齐恒真 | `engine/kauto/subcheck.py` | 参数类型改 `pd.DataFrame \| None`，比较前显式 `if test is not None and ...` |
+| R14 | `_validate_local` 缺 `test.csv` 时拿 `out` 顶替；`_iter_checks` 在没有 `checks` 列表时硬写五条 `True` —— 屏幕一屏绿，其中 `ids` 那条压根没跑 | `engine/kauto/cli.py` | 缺文件时传 `None` 并打印「跳过 id 顺序对齐」；`_iter_checks` 只报真拿到的事实（problems 一律 FAIL、`shape`/`prediction`/`official-rules` 有数据才 yield） |
+| R15 | 同一件「预测文件与当前特征集不一致」的事，`write-sub` 会退回全量重训，而 `run` 里内联那步直接抛异常中断 | `engine/kauto/cli.py` | 抽出 `_write_sub(slug)`，两条路径共用；退回提示走 stderr（stdout 是给宿主解析的 JSON 通道） |
+| R16 | `competition_user_state` 恒为 `None` 的 `eventual_accepted` 字段（零读取方）；`rules_required` docstring 自称"已废弃"却说不出为谁留着 | `engine/kauto/kapi.py` | 删字段并把结论指向 `entered_state()`；`rules_required` 的文档改成真实理由（公开面，外部脚本该拿到明确的"我不知道"而不是 AttributeError） |
+| R17 | `cmd_prune` 用 `rmtree(..., ignore_errors=True)` 后无条件 `n_ok += 1` —— 一个都没删也打印「已清理 N 个」 | `engine/kauto/cli.py` | 按"目录真的没了"计数，按实际删除量累加释放空间；有失败项时列出名字并 `return 1` |
+| R18 | 预演（不带 `--yes`）时形状校验失败只打印校验器输出，退出码仍是"未提交"，容易被读成绿灯 | `engine/kauto/submit.py` | 预演分支补一行「形状校验未通过；加 --yes 会被这条拦下」 |
+| R19 | `infer_schema` 里 `id_in_train` 声明两次、赋 `None` 两次、全仓零引用 | `engine/kauto/prep.py` | 删除 |
+| R20 | `wait_for_score` 的 `"file": top.get("fileName") or top.get("fileName")` —— 两个分支同一表达式 | `engine/kauto/kapi.py` | 补 `file_name` 兜底 |
+| R21 | `_status_from_kapi` 把 `max(publicScore)` 叫 `best_public`：logloss / rmse 上这是**最差**一次 | `engine/kauto/cli.py` | 改名 `public_score_min` / `public_score_max`，不替读者判断方向 |
+| R22 | `build_matrix` 末尾 `keep = [c for c in out[0].columns if out[0][c].notna().any()]` 会静默剔掉参考帧里整列缺失的列 —— report 的 `numeric_native` 说"这列在用"，矩阵里却没有 | `engine/kauto/model.py` | 新增 `dropped_all_missing` 键，把"本来就没有值"与"编码表达不了"分开记 |
+| R23 | 面板五张等大卡片看起来"五个都得点" | `src/client/index.tsx` | ACTIONS 加 `optional`，拆成「必需流程」与「可选组件」两组，卡片上标「可选」 |
+| R24 | 任务运行时**正在跑的那张卡**仍可点（disabled 只挡了别的卡）—— 双击「初始化」会再起一个 setup，两个 pip 同时写同一个 venv | src/client/index.tsx | 运行时所有卡片统一 disabled={busy !== ''}；契约测试断言旧写法不再出现 |
+| R25 | 头部把「探测中」借成 missing 档，打开面板第一眼是红色告警图标；且 ready 只覆盖 venv/依赖/CLI，于是会出现头部「就绪」、下面「1 项待处理」的自相矛盾 | src/client/index.tsx PanelHeader | 探测中改用 spin + text-muted；只要有非 ok 行就降一档说「部分就绪」 |
+| R26 | 保存栏按 dirty 出现，改回原值后仍挂着「没有实际改动」；日志区会因 error 独立出现，只显示一个「（没有输出）」空框；分组说明挤在 summary 右侧被 truncate 成半句 | src/client/index.tsx | 保存栏改按 pending.length > 0；日志区的出现条件去掉 error；分组说明移到字段上方完整一行 |
+
+### R17：为什么"调用过"不能当"删掉了"
+
+`shutil.rmtree(ignore_errors=True)` 在 Windows 上最常见的失败是目录里还有句柄没释放（杀软扫描、编辑器索引、上一轮的子进程没退干净）。
+它不抛异常，于是计数器只能靠"我调用过"来加一 —— 而这句话的语义是"我试过"，不是"它没了"。
+改成删完再看 `g.exists()`，代价是一次 stat，换来的是这个数字可以被相信。
+
+### R21：一个方向错了的字段名比没有这个字段更糟
+
+`status` 里没有指标方向（`normalize_metric` 才知道 accuracy 越大越好、rmse 越小越好），
+所以 `max()` 究竟是"最好"还是"最差"取决于比赛。叫 `best_public` 等于替读者下了一个可能相反的结论，
+而读者没有理由怀疑它。改成 min/max 两个字段，判断权交回去。
+
+---
+
+## 第五轮自审（同日，契约测试的盲区与"永远转圈"）
+
+| # | 问题 | 位置 | 修法 |
+|---|---|---|---|
+| R27 | 工具↔引擎契约测试只认 `argv.push('--opt')` 与 `invoke(deps, ['cmd'` 两种写法，行内拼接（`invoke(deps, [...argv, '--yes']`、`invoke(deps, ['leaderboard', slug, '--refresh']`）看不见 —— 于是 `prune --yes` 与 `leaderboard --refresh` 一直在审计视野之外 | `engine/tests/test_tool_cli_parity.py` | 补第三条解析规则；`[...argv, ...]` 形态沿用同一 tool 里最后一个 `const argv = ['cmd'` 的命令归属 |
+| R28 | 同一份 `CRITICAL` 表只盯着最容易想起的四个选项，`prune --yes`（唯一真删路径）、`prepare --split`、`run --no-intel` 都不在里面 | 同上 | 三条补进表；今后新增选项时"漏了会走更贵/更危险路径"的一律先登记 |
+| R29 | `refreshStatus` 在宿主没给 `fetch` 时**静默 return** —— 状态永远是 `undefined`，头部「探测中」的转圈停不下来，屏幕上没有任何原因 | `src/client/index.tsx` | 改成 `setError('宿主未提供 fetch，无法读取状态')`；契约测试断言 load / refreshStatus / queryLeaderboard 三处都有 fetch 守卫且文案在 |
+| R30 | 配置分组的两个静默失效：字段指向不存在的组 → 这个字段彻底不渲染（改动丢失且无提示）；组里没有字段 → 渲染一个只有标题的 details | `src/client/index.tsx` / `tests/panel-contract.test.ts` | 契约测试双向断言（每个 group 至少一个字段、每个字段的 group 必须存在） |
+| R31 | 引擎测试里的路径全是相对形式（`Path("work/demo-comp")`），从仓库根跑单个测试就会把产物 mkdir 到 `<仓库根>/work` —— 实测留下过 `gen_s_leak_*` 四个目录 | `engine/tests/_layout_guard.py` / `.gitignore` | 新增 `probe()`：cwd 先看、再看 `engine_root()`；`needs_file` / `needs_dir` 走它；`.gitignore` 补根 `/work/` 兜底。**仍有 20 余处直接 `Path("work/...")` 未收编**，见诚实清单第 4 条 |
+| R32 | `cmd_prune` 只 print 人读文本，工具层返回里只有一个 exit code —— 而 exit 0 既可能是"删了 12 个"也可能是"本来就没有可删的" | `engine/kauto/cli.py` / `src/tools.ts` | 三处出口各补一行 `_p({...summary, removed, freed_bytes, failed})`；工具描述写上返回字段。新测试 `engine/tests/test_prune_summary.py` 断言四个出口 |
+| R33 | 按组切分时一组占多数 → 验证集实际可能 95%，而 meta 里只有 `strategy: group`，看不出 CV 已不是"留出 20%" | `engine/kauto/prep.py` | 不改切法（破坏整组隔离比 CV 偏斜更糟），把 `group_valid_share` / `group_count` 记进 `split_info`，超 40% 打 stderr 警告；新测试 `engine/tests/test_group_share.py` |
+| R34 | `src/auth.ts` 里留着 `hasSessionCookie()` —— 就是审计 S1 那条"只验 cookie 名"的原实现，routes 早已不用，但它躺在那里等下一个随手调用的人 | `src/auth.ts` | 删掉；需要"结构检查"的调用方只有降级路径，已由 `hasSignedSession()` 承担 |
+| R35 | `subcheck` 的官方 `range` 校验没有浮点容差：clip 过的概率列偶尔是 `1.0000000000000002`，被当成"取值越界"拦下 —— 一个完全正确的提交 | `engine/kauto/subcheck.py` | 加 `eps = 1e-9 * max(1, |lo|, |hi|)`；`test_validate_output.py` 两侧各断言一次（表示误差放行、1.5 仍拦） |
+| R36 | 面板的「刷新」在请求在途时仍可点：`refreshStatus` 没有 in-flight 守卫，连点发出多个 `/status`，先回来的那个把 `refreshing` 提前置回 false | `src/client/index.tsx` / `tests/panel-contract.test.ts` | `disabled={props.busy || props.refreshing}`；契约测试锁住这一行 |
+| R37 | `run` 的失败出口只有一个 exit 2：stdout 里没有 `ok`、也没有 `error`，`prepare` 之外的失败点（如 `_pre_submit_gate` 自己抛）连 stderr 都没有一行 | `engine/kauto/cli.py` | catch 里补 `steps.append({"step": "abort", ...})`、`print(... file=sys.stderr)`、`_p({"steps", "ok": False, "error"})`；成功出口补 `"ok": True` |
+| R38 | `fromRun` 把引擎自带的 `ok` 展开在退出码判定的 `ok` 之后 —— 退出码与 JSON 不一致时，一个 exit 2 的结果会被自己的 JSON 翻成成功 | `src/tools.ts` / `tests/from-run.test.ts` | `ok` 移到展开之后（成功与失败两处）；新增「退出码说了算」的测试 |
+| R39 | 两条端到端引号测试的断言是恒真的：`runStreaming('cmd.cmd', ...)` 里的 `cmd.cmd` 根本不存在，断言只剩 `typeof code === 'number'` —— 能因为任何原因通过 | `tests/shell-quoting.test.ts` / `tests/runner-integration.test.ts` | 写一个真实的 `.cmd` 夹具回显 `%1`，断言输出里能看到完整的 `@^0.9` 与 `pkg@>=1.0.0`；并当场把它改成假值确认会 FAIL |
+| R40 | 配置分组的 `<details open={props.open}>` 是受控属性：展开一个默认收起的组、在字段里打第一个字（`setDraft` 触发重渲染），组会当场收起，正在编辑的输入框从屏幕上消失 | `src/client/index.tsx` / `tests/panel-contract.test.ts` | 改用 `ref` + 只在挂载时写一次 `node.open`；契约测试断言 `<details>` 上不再有 `open=` |
+
+### R27：测试也有"看得见的写法"
+
+静态解析源码做契约检查的测试，天然只覆盖它认识的那种写法。这个项目里同一个语义有三种写法：
+先 `const argv = [...]` 再 `argv.push`、直接 `invoke(deps, ['cmd', ...])`、以及 `invoke(deps, [...argv, '--yes'])`。
+前两种被解析了，第三种没有 —— 而这恰好是**唯一会真的删东西**的那条路径（`prune --yes`）。
+写这类测试的第一条纪律是：先枚举写法的种类，再写解析器；否则测试会在"通过"的状态下漏掉最危险的分支。
+
+### R29：静默 return 比抛错更难发现
+
+`if (!ctx.fetch) return` 读起来像防御性编程，实际效果是**把一个稳定的错误状态伪装成加载中**。
+用户看到的是一个永远转的圈，而真正的信息（这台宿主没给面板 fetch）在任何地方都没有出现。
+取数函数里的三条出口都必须有人负责：成功 → 更新状态，失败 → 留下文字，不可能 → 也说清楚是哪一条不可能。

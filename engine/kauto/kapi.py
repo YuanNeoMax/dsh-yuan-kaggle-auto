@@ -433,37 +433,38 @@ def competition_user_state(slug: str) -> dict:
     2. `accepted == False` → **不能直接判未加入**，要看比赛本身是否要求接受规则；
     3. 要求情况未知时退回 `list.userHasEntered`（加入这件事它一次就问清了）。
 
-    `eventual_accepted` 是给调用方的"最终判断"：`True` 表示已加入（规则要么已接受、
-    要么这场比赛不要求），`False` 表示确实没加入，`None` 表示探不出来。
+    这个分层实现在 `entered_state()` 里。这里只回"我点没点过 Accept"，
+    不再额外造一个 `eventual_accepted` 字段 —— 它曾经恒为 `None`，
+    没有任何调用方，读它的人会以为拿到了结论。
     """
     r = site_api("/api/i/competitions.UserService/GetUser"
                  f"?competitionName={urllib.request.quote(slug)}")
     if not r["ok"]:
-        return {"ok": False, "accepted": None, "eventual_accepted": None,
+        return {"ok": False, "accepted": None,
                 "status": r["status"], "error": r["error"]}
     data = r["data"] or {}
     accepted = data.get("hasAcceptedRules")
     return {"ok": True,
             "accepted": bool(accepted) if accepted is not None else None,
-            "eventual_accepted": None,
             "status": r["status"], "error": "",
             "raw": {"hasAcceptedRules": accepted,
                     "canUnregister": data.get("canUnregister")}}
 
 
 def rules_required(slug: str) -> dict:
-    """这场比赛**是否需要**接受规则 —— **已废弃，恒返回 None**。
+    """这场比赛**是否需要**接受规则 —— **读不到，恒返回 `required=None`**。
 
-    ## 为什么留着而不删
+    ## 为什么读不到
 
-    这个探针按 rules 页里的文案判"是否需要接受规则"，实测**读不到**：
+    这个探针本来按 rules 页里的文案判"是否需要接受规则"，实测拿不到：
     `/competitions/<slug>/rules` 返回的是 5.6 KB 的 SPA 外壳（`#root` +
     内联脚本），`Rules acceptance is not required for this competition` 这条
     横幅是前端渲染出来的，纯 GET 抓不到（titanic / digit-recognizer 两场
     实测都是 `required=None`，而浏览器里明明有那行字）。
 
-    保留函数是为了让旧调用点不会 AttributeError，同时明确它不提供信息 ——
-    "是否加入"的判据只能靠 `entered_state()`（它用 `list.userHasEntered`）。
+    留着这个函数是因为它是 `kapi` 的公开面：外部脚本 import 它时应该拿到一个
+    明确的"我不知道"，而不是 `AttributeError`。"是否加入"只能问
+    `entered_state()`（它用 `list.userHasEntered`）。
     """
     return {"ok": True, "required": None, "status": 200,
             "error": "rules 页是 SPA 外壳，文案由前端渲染，纯 GET 读不到；已废弃"}
@@ -1000,7 +1001,7 @@ def wait_for_score(slug: str, *, timeout: int = 900, interval: int = 20,
                 if score is not None:
                     return {"status": "scored", "score": score,
                             "submitted_at": top.get("date") or top.get("submittedAt"),
-                            "file": top.get("fileName") or top.get("fileName"),
+                            "file": top.get("fileName") or top.get("file_name") or "",
                             "rows": rows, "poll_count": polls,
                             "waited_seconds": round(_t.time() - t0, 1)}
             if expect_status and status_raw.lower() == expect_status.lower():
@@ -1023,7 +1024,9 @@ def _parse_submissions_table(raw: str) -> list[dict]:
     `publicScore` 永远读不到，`wait_for_score` 会一直 pending 到超时。
     这个缺陷在 `blocked` 状态下看不出来（那时根本拿不到 200 响应）。
 
-    JSON 是主路径（结构化、字段名稳定）；CSV 保留是因为 `-v` 在旧版 CLI 上是唯一出口。
+    当前**主路径是 CSV**：`submissions()` 调的是 `-v`，因为 kaggle 1.8.x 删掉了
+    `--format json`（传了会 exit 2 `unrecognized arguments`）。JSON 分支留着是为了
+    读旧版本 CLI 的 `--format json` 输出，以及有人手工把 JSON 存盘再喂进来的场景。
     """
     import csv
     import io

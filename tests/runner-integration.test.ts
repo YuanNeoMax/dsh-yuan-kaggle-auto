@@ -93,7 +93,9 @@ describe.skipIf(!canRun)('runEngine (real spawn)', () => {
     // Either the network answered (ok + array) or it did not (a structured
     // error). Both are legitimate outcomes for an integration test; what must
     // hold is that the call returned instead of hanging or throwing.
-    expect(typeof result.exitCode === 'number' || result.exitCode === null).toBe(true)
+    // 不能只断言 `exitCode` 是 number|null —— 那对任何返回值都成立，
+    // 一个什么都没解析出来的结果也能通过。要么拿到了值，要么拿到了一条说得清的错。
+    expect(result.ok === true || (typeof result.error === 'string' && result.error !== '')).toBe(true)
     if (result.ok) {
       expect(Array.isArray(result.value) || typeof result.value === 'object').toBe(true)
     } else {

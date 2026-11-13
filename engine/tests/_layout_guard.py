@@ -36,20 +36,45 @@ def engine_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def probe(relative: str) -> Path:
+    """把 "work/demo-comp" 这样的相对路径解析到真实位置。
+
+    ## 为什么要这一步
+
+    测试里的路径都相对于运行时的工作目录，而 `run_all_tests.py` 会把 cwd
+    设成 `engine/`。于是同一条命令换个工作目录就有两种结局：
+
+      - 从仓库根跑 `python engine/tests/test_x.py` → cwd 是仓库根，
+        `work/demo-comp` 不存在 → SKIP；更糟的是测试自己 mkdir 出
+        `<仓库根>/work`，留下一个没人认领的目录（实测踩到过）。
+      - 从 `engine/` 跑 → 正常。
+
+    解析顺序：cwd 下先看（开发者在自己的工作区里跑时保持原义），
+    没有再看 `engine_root()` 下（从仓库根跑时也对）。
+    """
+    direct = Path(relative)
+    if direct.exists():
+        return direct
+    under_engine = engine_root() / relative
+    if under_engine.exists():
+        return under_engine
+    return direct          # 都没有：交回调用方按"缺失"处理，报错里给原样路径
+
+
 def needs_file(relative: str, why: str) -> bool:
     """目标缺失时打印原因并退出 SKIP_CODE。返回 True 表示可以继续。"""
-    path = Path(relative)
+    path = probe(relative)
     if path.exists():
         return True
-    print(f"SKIP  {relative} 不存在 —— {why}")
+    print(f"SKIP  {relative} 不存在（试过 cwd 与 engine/ 两处）—— {why}")
     raise SystemExit(SKIP_CODE)
 
 
 def needs_dir(relative: str, why: str) -> bool:
-    path = Path(relative)
+    path = probe(relative)
     if path.is_dir():
         return True
-    print(f"SKIP  {relative} 不存在 —— {why}")
+    print(f"SKIP  {relative} 不存在（试过 cwd 与 engine/ 两处）—— {why}")
     raise SystemExit(SKIP_CODE)
 
 

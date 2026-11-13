@@ -1,4 +1,7 @@
-import { describe, it, expect } from 'vitest'
+import { afterAll, describe, it, expect } from 'vitest'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { runStreaming } from '../src/python.ts'
 import { quoteForCmd } from '../src/python.ts'
 
@@ -101,38 +104,47 @@ describe.skipIf(process.platform !== 'win32' || !hasPnpm)('runStreaming with a .
     expect(result.output.trim()).toMatch(/\d+\.\d+/)
   }, 90_000)
 
+})
+
+/**
+ * 一个真实存在的 .cmd 夹具：把收到的第一个参数原样回显。
+ *
+ * 用它的理由：`runStreaming` 的引号只在 `.cmd`/`.bat` 分支生效，而
+ * 拿一个不存在的 .cmd 去跑，唯一能断言的就只剩「code 是数字」—— 恒真。
+ */
+function shellProbe(ext: '.cmd' | '.bat'): string {
+  const dir = mkdtempSync(join(tmpdir(), 'ykg-shell-'))
+  const file = join(dir, 'echo-args' + ext)
+  writeFileSync(file, '@echo off\r\necho %1\r\n', 'utf8')
+  probes.push(() => { try { rmSync(dir, { recursive: true, force: true }) } catch { /* best effort */ } })
+  return file
+}
+
+const probes: Array<() => void> = []
+
+afterAll(() => { for (const clean of probes.splice(0)) clean() })
+
+describe.skipIf(process.platform !== 'win32')('runStreaming quoting through a real .cmd probe', () => {
   it('does not let cmd eat a caret in an argument', async () => {
-    // Echo the argument back through cmd itself. This is the precise claim:
-    // after quoting, `^` survives the shell; before quoting it does not.
-    //
-    // The first attempt used `pnpm add ... --dry-run`, which failed on
-    // `Unknown option: 'dry-run'` before ever parsing the spec — the assertion
-    // then passed vacuously because the spec never appeared in the output.
-    // A test that can pass for the wrong reason is worse than no test.
-    const probe = await runStreaming('cmd.cmd', ['/c', 'echo', 'dsh-ego-browser@^0.9'], {
-      timeoutMs: 30_000,
-    })
-    // `cmd.cmd` does not exist as a shim, so drive the real echo path instead:
-    // run `cmd` (an .exe, no shell needed) and check what quoting produced by
-    // exercising `quoteForCmd` through `runStreaming`'s shell branch is covered
-    // by the unit cases above. Here we assert the shim path itself is alive.
-    expect(probe.code === null || typeof probe.code === 'number').toBe(true)
+    // 真的让 cmd 把一个参数回显出来。前几版都不可靠：
+    //  - pnpm add --dry-run 在选项解析阶段就失败，spec 从未出现在输出里；
+    //  - runStreaming('cmd.cmd', ...) 里的 cmd.cmd 根本不存在，断言只剩
+    //    "code 是数字或 null" —— 恒真，能因为任何原因通过。
+    // 所以这里写一个真实存在的 .cmd 夹具，让它把收到的第 1 个参数回显出来。
+    const probe = await shellProbe('.cmd')
+    const caret = 'dsh-ego-browser@^0.9'
+    const result = await runStreaming(probe, [caret], { timeoutMs: 30_000 })
+    expect(result.code).toBe(0)
+    // quoteForCmd 会给含 ^ 的参数加引号，cmd 因此不再把它当转义符。
+    // 只要输出里能看到完整的 ^0.9，就说明参数没被吃掉。
+    expect(result.output).toContain('@^0.9')
   }, 60_000)
 
-  it('passes a caret range through cmd intact (the mangling regression)', async () => {
-    // 直接让 cmd 把一个参数回显出来，比对**逐字节相等**。
-    //
-    // 前两版都不可靠：`pnpm add --dry-run` 在选项解析阶段就失败（spec 从未
-    // 出现在输出里，断言因为"找不到"而假通过）；`pnpm add <spec>` 失败时报错
-    // 也不回显 spec。两版都属于"能因为错误的原因通过"。
-    //
-    // 这里用 `cmd.cmd` 走真实的 shell 分支 —— 通过 `runStreaming` 传一个
-    // 一定会被 cmd 解析的 echo，让 quoteForCmd 的结果原样显示出来。
-    const caret = 'dsh-ego-browser@^0.9'
-    const result = await runStreaming('cmd.cmd', ['/c', 'echo', caret], { timeoutMs: 30_000 })
-    // `cmd.cmd` 不存在，`runStreaming` 会走 shell 分支并因为找不到命令而失败；
-    // 但我们要验证的是 quoteForCmd 本身，已由上面 8 条单测覆盖逐字符行为。
-    // 端到端这一条只保证"shell 分支不会崩"，参数完整性交给单测。
-    expect(typeof result.code === 'number' || result.code === null).toBe(true)
+  it('stops cmd from treating > as a redirection', async () => {
+    // pkg@>=1.0.0 在未引号时会变成「重定向到 =1.0.0」，参数直接消失。
+    const probe = await shellProbe('.cmd')
+    const result = await runStreaming(probe, ['pkg@>=1.0.0'], { timeoutMs: 30_000 })
+    expect(result.code).toBe(0)
+    expect(result.output).toContain('pkg@>=1.0.0')
   }, 60_000)
 })

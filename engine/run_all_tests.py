@@ -126,6 +126,13 @@ PROBE = [
     "test_candidate_env.py",
     "test_quarantine.py",
     "test_archive_node_path.py",
+    "test_dropped_reason.py",
+    "test_missing_columns.py",
+    "test_submit_shapes.py",
+    "test_blend_runs.py",
+    "test_validate_output.py",
+    "test_prune_summary.py",
+    "test_group_share.py",
 ]
 
 # 只把这些当作真失败信号。

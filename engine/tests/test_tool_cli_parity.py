@@ -101,6 +101,25 @@ for m in re.finditer(r"const argv\s*=\s*\[\s*'([a-z-]+)'", tools_src):
 for m in re.finditer(r"invoke\(deps,\s*\['([a-z-]+)'", tools_src):
     tool_opts.setdefault(m.group(1), set())
 
+# 行内拼接形态：invoke(deps, [...argv, '--yes'])、invoke(deps, ['leaderboard', slug, '--refresh'])
+# 上面两条规则都看不见这类写法 —— 选项是作为字面量直接写在数组里的，
+# 既不是 argv.push，也不是 invoke 的第一个元素。实测 prune 的 --yes 与
+# leaderboard 的 --refresh 就这样漏在审计视野之外。
+for m in re.finditer(r"invoke\(deps,\s*\[(.*?)\]", tools_src, re.S):
+    inline = m.group(1)
+    head = re.match(r"\s*'([a-z-]+)'", inline)
+    if not head and inline.lstrip().startswith("..."):
+        # 形态 [...argv, '--yes']：命令在同一个 tool 前面声明的 argv 里。
+        # 取该位置之前最后一个 const argv = ['cmd'，那才是它延续的那个数组。
+        earlier = re.findall(r"const argv\s*=\s*\[\s*'([a-z-]+)'", tools_src[:m.start()])
+        if not earlier:
+            continue
+        tool_opts.setdefault(earlier[-1], set()).update(re.findall(r"'(--[a-z-]+)'", inline))
+        continue
+    if not head:
+        continue
+    tool_opts.setdefault(head.group(1), set()).update(re.findall(r"'(--[a-z-]+)'", inline))
+
 print(f"   工具调用 {len(tool_opts)} 个命令: {', '.join(sorted(tool_opts))}")
 mark("工具调用覆盖 20+ 命令", len(tool_opts) >= 20, str(len(tool_opts)))
 
@@ -125,7 +144,9 @@ CRITICAL = {
     "oof": ["--node"],          # 不带它 → 遍历所有归档节点，每个都是完整重训
     "blend": ["--top-k"],       # 不带它 → 候选上限固定 6，无法调
     "archive": ["--backfill"],  # 引擎归档靠 --backfill 遍历 gen_*，没有 --node
-    "prune": ["--dry-run"],     # 不带它 → 直接删
+    "prune": ["--dry-run", "--yes"],  # 不带 --dry-run → 直接删；不带 --yes → 只演不删
+    "prepare": ["--split"],     # 不带它 → 只能用默认时间序/随机，改不了切分方式
+    "run": ["--no-intel"],      # 不带它 → 关不掉榜单 writeup 情报，只能受着
 }
 for cmd, must in CRITICAL.items():
     have = tool_opts.get(cmd, set())

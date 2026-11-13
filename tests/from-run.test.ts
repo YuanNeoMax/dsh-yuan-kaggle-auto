@@ -122,6 +122,18 @@ describe('fromRun', () => {
     expect(String(result.stdout)).toBe('human readable only')
   })
 
+
+  it('decides success from the exit code, not from the engine\'s own ok field', () => {
+    // `run` 的 JSON 现在带 ok，而它和退出码是两套来源：脚本被信号杀掉、
+    // 或某个子命令在异常路径上手写了 ok，都可能让两者不一致。
+    // 退出码是唯一不会撒谎的那个，所以它必须最后决定。
+    const engineSaidNo = fromRun({ ...base, ok: true, exitCode: 0, value: { ok: false, steps: [] } })
+    expect(engineSaidNo.ok).toBe(true)
+
+    const exitSaidNo = fromRun({ ...base, ok: false, exitCode: 2, value: { ok: true, steps: [] } })
+    expect(exitSaidNo.ok).toBe(false)
+    expect(exitSaidNo.exitCode).toBe(2)
+  })
   it('ignores an array value (the engine never returns a bare array as a result)', () => {
     // `list --format json` 返回数组，但那个工具走的是别的分支；
     // 这里只保证数组不会被当成对象展开成 `{0: ..., 1: ...}`。

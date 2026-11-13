@@ -24,6 +24,28 @@ describe('panel: every setting is rendered', () => {
     expect(keys.sort()).toEqual(Object.keys(DEFAULTS).sort())
   })
 
+  it('never leaves the reader staring at a spinner that has no reason to stop', () => {
+    // probing 的判据是「status === undefined 且没有 error」：一个静默
+    // return 的取数分支会让头部永远停在「探测中」。取数失败必须留下痕迹。
+    for (const fn of ['load', 'refreshStatus', 'queryLeaderboard']) {
+      const at = panel.indexOf('const ' + fn + ' = React.useCallback')
+      expect(at, 'missing ' + fn).toBeGreaterThan(0)
+      const body = panel.slice(at, at + 1200)
+      expect(body, fn + ' has no fetch guard').toContain('ctx.fetch')
+    }
+    expect(panel).toContain('宿主未提供 fetch')
+  })
+
+  it('files every field under a group that exists, and leaves no group empty', () => {
+    const groups = [...panel.matchAll(/\{ id: '([a-z]+)', title:/g)].map((m) => m[1])
+    const filed = [...panel.matchAll(/kind: '[a-z]+', group: '([a-z]+)'/g)].map((m) => m[1])
+    expect(groups.length).toBeGreaterThan(1)
+    // 空组会渲染成一个只有标题的 details —— 看着像「这里本该有东西」。
+    for (const group of groups) expect(filed, 'empty group: ' + group).toContain(group)
+    // 字段指向不存在的组则彻底不渲染，而这个字段的改动会静默丢失。
+    for (const group of filed) expect(groups, 'unknown group: ' + group).toContain(group)
+  })
+
   it('offers exactly the providers the config accepts', () => {
     const options = [...panel.matchAll(/value: '(auto|ofm|deepseek|trae|openai|dashscope|siliconflow|openrouter|custom)'/g)]
     // The list is rendered from LLM_PROVIDERS, not spelled out here — the
@@ -125,7 +147,38 @@ describe('panel: nothing a reader has to guess', () => {
   })
 
   it('names the fields it is about to save instead of only counting them', () => {
-    expect(panel).toContain("pending.slice(0, 3).map(labelFor)")
+    expect(panel).toContain('const pendingNames = pending.map(')
+    expect(panel).toContain('pendingNames.slice(0, 3)')
+    // Truncation without a title hides the very names the bar exists to show.
+    expect(panel).toContain('title={pendingNames.join')
+  })
+
+  it('keeps every clickable target above the WCAG 2.5.8 floor', () => {
+    // py-1 on a 12px line was a 24px-tall button: technically legal, unusable
+    // at 125% scaling. Small and normal now share the vertical padding.
+    expect(panel).toContain("'px-2.5 py-1.5 text-xs'")
+    expect(panel).toContain("'px-3 py-2 text-sm'")
+  })
+})
+
+describe('panel: the action cards are grouped by whether you need them', () => {
+  it('keeps the optional components out of the ladder to a first submission', () => {
+    // Five equal cards in one grid read as "do all five". install-ego and
+    // install-skill are optional: the pipeline reaches a submission without
+    // them, so they get their own heading and a per-card mark.
+    expect(panel).toContain('const requiredActions = ACTIONS.filter((action) => action.optional !== true)')
+    expect(panel).toContain('const optionalActions = ACTIONS.filter((action) => action.optional === true)')
+    expect(panel).toContain('不装也能跑完整条流水线')
+    expect(panel).toContain('{props.action.optional === true ?')
+  })
+
+  it('marks both companion installs as optional in the data, not only in the layout', () => {
+    const block = panel.slice(panel.indexOf('const ACTIONS'), panel.indexOf('function draftFrom'))
+    const kinds = [...block.matchAll(/kind: '([a-z-]+)'/g)].length
+    const optional = [...block.matchAll(/optional: true,/g)].length
+    expect(kinds).toBeGreaterThan(3)
+    expect(optional).toBe(2)
+    expect(panel).toContain('[data-ykg-optional]')
   })
 })
 
@@ -147,5 +200,113 @@ describe('panel: reflow that does not depend on the host', () => {
       expect(panel).toContain('[' + hook + ']{')
     }
     expect(panel).toContain('@container (min-width: 30rem)')
+  })
+})
+describe('panel: every scroll container can be reached from the keyboard', () => {
+  it('gives the log pane a tab stop and a name', () => {
+    // A div with overflow:auto is scrollable with a wheel and with arrow keys
+    // ONLY once it holds focus, and a plain <pre> never takes focus. The name
+    // is what a screen reader announces when the tab lands there.
+    // Anchored on the element, not on the first mention of the hook: the hook
+    // also appears in the stylesheet above the JSX.
+    const at = panel.indexOf('<pre')
+    expect(at).toBeGreaterThan(-1)
+    const block = panel.slice(at, at + 500)
+    expect(block).toContain('data-ykg-log')
+    expect(block).toContain('tabIndex={0}')
+    expect(block).toContain('aria-label=')
+    expect(block).toContain('focus-visible:ring-2')
+  })
+})
+
+describe('panel: the failure message lands where the click was', () => {
+  it('renders the error next to the action cards, not only at the bottom', () => {
+    // The action cards sit at the top of the page. With the alert only in the
+    // log section a failed 「体检」 left the reader looking at the button with no
+    // explanation in sight. One alert, in the action section.
+    const actionsAt = panel.indexOf('data-ykg-actions')
+    const errorAt = panel.indexOf('role="alert"')
+    expect(actionsAt).toBeGreaterThan(-1)
+    expect(errorAt).toBeGreaterThan(actionsAt)
+    // Counted as an element, not as the words: the comment above explains the
+    // rule and would otherwise be counted as a second alert.
+    expect(panel.split('<div role="alert"').length - 1).toBe(1)
+  })
+
+  it('stops pretending an idle panel is waiting for output', () => {
+    // 「（等待输出…）」 with nothing running reads as a stuck job.
+    expect(panel).toContain("busy !== '' ? '（等待输出…）' : '（没有输出）'")
+  })
+})
+
+describe('panel: a group the reader opened stays open', () => {
+  it('applies the default open state once instead of controlling it on every render', () => {
+    // `open={...}` is controlled: every setDraft re-render wrote it back, so
+    // typing in a field inside a default-closed group collapsed the group and
+    // took the input off the screen mid-edit.
+    const group = panel.slice(panel.indexOf('function FieldGroup'), panel.indexOf('const INPUT_CLASS'))
+    // 检查的是 JSX 属性本身，不是注释里那句「不用 open={props.open}」。
+    expect(group).not.toMatch(/<details[^>]*\bopen=/)
+    // React 没有 details 的 defaultOpen，所以初始值靠 ref 在挂载时写一次。
+    expect(group).toContain('groupRef.current')
+    expect(group).toContain('node.open = props.open')
+  })
+})
+
+describe('panel: a group explains itself where there is room for the sentence', () => {
+  it('does not clip the group note into the collapsed summary row', () => {
+    // The note used to sit right-aligned in <summary> with truncate, so a narrow
+    // panel showed「改动会立刻用于下…」— half a sentence about consequences.
+    expect(panel).not.toContain('title={props.note}')
+    expect(panel).toContain('<p className="mb-2 text-xs text-muted break-words">{props.note}</p>')
+  })
+})
+
+describe('panel: a state the reader cannot act on does not stay on screen', () => {
+  it('hides the save bar when the draft matches what the host already has', () => {
+    // dirty means "the user touched something"; after they undo it the draft is
+    // identical to the host's values but dirty is still true, so the bar stayed
+    // up saying「没有实际改动」— a toolbar for nothing.
+    expect(panel).toContain('{pending.length > 0 && (')
+    expect(panel).not.toContain("'没有实际改动'")
+  })
+
+  it('does not open an empty log box just to repeat an error shown above', () => {
+    // The error already renders next to the cards; the log section used to appear
+    // too, showing「（没有输出）」under it.
+    expect(panel).toContain("{(log.length > 0 || busy !== '' || notice !== '') && (")
+  })
+})
+
+describe('panel: the header tells the truth about what it knows', () => {
+  it('never paints the loading state as an error', () => {
+    // 'probing' used to borrow the 'missing' level, so the first frame after
+    // opening the panel was a red warning icon for something that was working.
+    expect(panel).toContain("probing ? 'spin' : LEVEL_GLYPH[tone]")
+    expect(panel).not.toContain("tone: StatusItem['level'] = props.probing ? 'missing'")
+  })
+
+  it('does not say 就绪 while the list it just rendered has open items', () => {
+    // ready covers venv/deps/CLI only; credentials and the LLM channel are not in
+    // it, so '就绪' next to '1 项待处理' was two answers to the same question.
+    expect(panel).toContain("partial ? '部分就绪' : '就绪'")
+    expect(panel).toContain('props.blockedCount > 0')
+  })
+})
+
+describe('panel: one job at a time', () => {
+  it('does not let the refresh button fire a second request while the first is open', () => {
+    // refreshStatus has no in-flight guard: a double click sent two /status
+    // requests and the earlier reply cleared the spinner for the later one.
+    const header = panel.slice(panel.indexOf('function PanelHeader'), panel.indexOf('function SectionTitle'))
+    expect(header).toContain('busy={props.refreshing}')
+    expect(header).toContain('disabled={props.busy || props.refreshing}')
+  })
+  it('disables every action card while a job is running, including the running one', () => {
+    // The running card used to stay clickable (only its siblings were disabled),
+    // so double-clicking 「初始化」 started a second setup against the same venv.
+    expect(panel).not.toContain("disabled={busy !== '' && busy !== action.kind}")
+    const calls = panel.split('disabled={busy !== \'\'}').length - 1
+    expect(calls).toBeGreaterThanOrEqual(2)
   })
 })

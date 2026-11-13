@@ -196,16 +196,19 @@ def blend(slug: str, max_iter: int = 30, top_k: int = 6) -> dict:
         va = pd.read_csv(work / "valid.csv", low_memory=False)
         y_raw = va[meta["target"]]
 
+    # 分类先把标签编码成 0..K-1（与 model.encode_y 同一套口径），
+    # 回归直接用原值。两条分支都必须给 `y` 赋值 ——
+    # 旧代码只在分类分支里赋，`y = np.asarray(y)` 却在 if 外面，
+    # 于是**回归任务一进 blend 就 UnboundLocalError**（实测：
+    # "cannot access local variable 'y' where it is not associated with a value"），
+    # 而所有真实 Kaggle 融合都在回归上也跑。
     if meta["task"] == "classification":
         from .model import encode_y
-        if use_oof:
-            tr = pd.read_csv(work / "train.csv", usecols=[meta["target"]], low_memory=False)
-            _, _, cats = encode_y(tr[meta["target"]], y_raw)
-        else:
-            tr = pd.read_csv(work / "train.csv", usecols=[meta["target"]], low_memory=False)
-            _, _, cats = encode_y(tr[meta["target"]], y_raw)
-        y = y_raw.map({c: i for i, c in enumerate(cats)})
-    y = np.asarray(y)
+        tr = pd.read_csv(work / "train.csv", usecols=[meta["target"]], low_memory=False)
+        _, _, cats = encode_y(tr[meta["target"]], y_raw)
+        y = np.asarray(y_raw.map({c: i for i, c in enumerate(cats)}))
+    else:
+        y = np.asarray(y_raw, dtype=float)
 
     # ── 长度对齐：OOF 与 valid 预测覆盖的样本集不同 ─────────────────────────
     #
@@ -251,10 +254,22 @@ def blend(slug: str, max_iter: int = 30, top_k: int = 6) -> dict:
             c["_y"] = lab
             usable.append(c)
     if not usable:
-        return {"ok": False,
-                "reason": f"没有候选的预测长度能对齐标签（pool={len(pool)}，"
-                          f"标签 oof={None if y_oof is None else y_oof.shape[0]} "
-                          f"valid={None if y_valid is None else y_valid.shape[0]}）"}
+        lab_len = int((y_oof if y_oof is not None else y).shape[0])
+        # 多分类候选的预测是 N×K 的概率矩阵，这里 `ravel()` 之后长度是 N*K，
+        # 永远对不上标签，于是**整池被剔光**。旧文案只说"长度对不齐"，
+        # 让人以为数据坏了，实际是这条路径只支持单列预测。
+        matrix_like = [c["id"] for c in pool
+                       if np.asarray(c["pred"]).size == lab_len * int(meta.get("n_classes") or 0)
+                       and int(meta.get("n_classes") or 0) > 1]
+        reason = (f"没有候选的预测长度能对齐标签（pool={len(pool)}，"
+                  f"标签 oof={None if y_oof is None else y_oof.shape[0]} "
+                  f"valid={None if y_valid is None else y_valid.shape[0]}，"
+                  f"标签长度={lab_len}）")
+        if matrix_like:
+            reason += (f"；其中 {len(matrix_like)} 个候选给的是 N×K 概率矩阵"
+                       "（多分类），当前融合只支持单列预测——"
+                       "改用二分类/回归，或用单模型提交")
+        return {"ok": False, "reason": reason, "matrix_candidates": matrix_like}
 
     # 预排序：单模型表现好的优先（只影响贪心的起点，不影响最终权重）
     hib = higher_is_better(metric)
@@ -264,6 +279,15 @@ def blend(slug: str, max_iter: int = 30, top_k: int = 6) -> dict:
         c["single"] = float(score(metric, _lab, np.asarray(c["pred"]).ravel()))
     usable.sort(key=lambda c: c["single"], reverse=hib)
     usable = usable[:top_k]
+
+    # 贪心与权重扫描都要一整套标签来打分。pool 是**单一口径**（只要有一个 OOF
+    # 候选就整组用 OOF，否则整组用 valid），因此能通过长度对齐的候选共享同一份
+    # 标签，取第一条即可。
+    #
+    # 这里曾经漏掉这一行：下面三处 `score(metric, _ylab, ...)` 引用了一个
+    # 全文件都不存在的名字，于是只要有 >=2 个候选走到贪心就 NameError ——
+    # 而 blend 在"候选不足 2 个"时提前返回，平时根本看不见。
+    _ylab = np.asarray(usable[0]["_y"])
 
     # ── 相关性过滤（Step 2）─────────────────────────────────────────────────
     # 参照 agentic-kaggle-skill 的 08-ensemble-safety-patterns：

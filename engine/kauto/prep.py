@@ -56,7 +56,6 @@ def infer_schema(train: pd.DataFrame, sample_sub: pd.DataFrame | None,
     并把 sample 的多列结构记进 `output_cols`，供 write-sub 组装。
     """
     output_cols: list[str] = []
-    id_in_train = None
     if sample_sub is not None:
         cols = list(sample_sub.columns)
         # ── sample 的首列不一定存在于 train ────────────────────────────────
@@ -73,7 +72,6 @@ def infer_schema(train: pd.DataFrame, sample_sub: pd.DataFrame | None,
             id_col = cand_id
         else:
             id_col = ""          # 无显式 id 列，submission 用行号
-            id_in_train = None
         targets = cols[1:] if len(cols) > 1 else []
     else:
         cols = list(train.columns)
@@ -389,6 +387,17 @@ def prepare(slug: str, valid_frac: float = 0.2, seed: int = 42, local_dir: str |
         mask = groups.isin(chosen)
         valid_idx = train.index[mask].to_numpy()
         train_idx = train.index[~mask].to_numpy()
+        # 一组占多数时，按组切会让验证集远大于 valid_frac（chosen 只要一组就
+        # acc >= n_valid 停下）。这时不改变切法 —— 破坏整组隔离比 CV 偏斜更糟
+        # —— 但必须把实际占比记下来，否则下游看到的只是一个"奇怪但正常"的数字。
+        share = len(valid_idx) / max(1, n)
+        split_info["group_valid_share"] = round(share, 4)
+        split_info["group_count"] = len(chosen)
+        if share > 0.4:
+            print(f"[kauto] ⚠ 按组切分后验证集占 {share:.0%}（目标 {valid_frac:.0%}）："
+                  f"选中的 {len(chosen)} 组覆盖了大部分数据。"
+                  f"组内无泄漏，但 CV 比目标更保守。",
+                  file=__import__("sys").stderr)
     elif strategy == "stratified" and by in train.columns:
         from sklearn.model_selection import train_test_split
         try:

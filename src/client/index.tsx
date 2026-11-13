@@ -163,6 +163,8 @@ const ACTIONS: Array<{
   hint: string
   glyph: GlyphName
   primary?: boolean
+  /** Optional component: the pipeline runs without it. */
+  optional?: boolean
   body?: unknown
 }> = [
   {
@@ -194,6 +196,7 @@ const ACTIONS: Array<{
     label: '安装 ego',
     hint: '需要点网页按钮的场景交给浏览器工具。',
     glyph: 'box',
+    optional: true,
   },
   {
     kind: 'install-skill',
@@ -201,6 +204,7 @@ const ACTIONS: Array<{
     label: 'skill 桥接',
     hint: '只返回克隆命令由你执行，不自动装。',
     glyph: 'link',
+    optional: true,
   },
 ]
 
@@ -269,7 +273,7 @@ const panelCss = [
   // engine ships the @[30rem]: variant is not something this plugin can
   // know at build time, and a single-column fallback would waste the
   // width the settings dialog actually has.
-  '@container (min-width: 30rem){[data-ykg-actions]{grid-template-columns:repeat(2,minmax(0,1fr))}[data-ykg-paths]{grid-template-columns:auto 1fr;column-gap:.75rem}[data-ykg-status-row]{grid-template-columns:16px minmax(6rem,8rem) 1fr}}',
+  '@container (min-width: 30rem){[data-ykg-actions],[data-ykg-optional]{grid-template-columns:repeat(2,minmax(0,1fr))}[data-ykg-paths]{grid-template-columns:auto 1fr;column-gap:.75rem}[data-ykg-status-row]{grid-template-columns:16px minmax(6rem,8rem) 1fr}}',
   '@container (min-width: 52rem){[data-ykg-actions]{grid-template-columns:repeat(3,minmax(0,1fr))}}',
   '@container (min-width: 24rem){[data-ykg-board-row]{grid-template-columns:auto 1fr;column-gap:.75rem}}',
   '@container (min-width: 40rem){[data-ykg-log]{max-height:20rem}}',
@@ -350,7 +354,13 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
   }, [ctx])
 
   const refreshStatus = React.useCallback(async (showSpinner = false) => {
-    if (!ctx.fetch) return
+    // A silent return here left the header spinning on "探测中" forever: no
+    // status ever arrived, and the reason ("this host gave the panel no fetch")
+    // was nowhere on screen. Say it, and let the header fall back to 未探测.
+    if (!ctx.fetch) {
+      setError('宿主未提供 fetch，无法读取状态')
+      return
+    }
     if (showSpinner) setRefreshing(true)
     try {
       const response = await ctx.fetch(BASE + '/status')
@@ -530,12 +540,17 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
   const statusRows = status?.items ?? []
   const ready = status?.ready === true
   const pending = changedFields(saved, draft)
+  /** Spelled out in the save bar: "3 项未保存" alone does not say which three. */
+  const pendingNames = pending.map((key) => FIELD_ORDER.find((field) => field.key === key)?.label ?? key)
   const running = busy !== '' && busy !== 'leaderboard'
   // Two counts, one rule: what is still broken is what the reader came to fix,
   // so it is the number the header leads with when anything is off.
   const okCount = statusRows.filter((item) => item.level === 'ok').length
   const blockedCount = statusRows.length - okCount
-  const labelFor = (key: string): string => FIELD_ORDER.find((field) => field.key === key)?.label ?? key
+  // Two groups, because one grid of five equal cards reads as "do all five".
+  // Only the first three belong to the path from nothing to a submission.
+  const requiredActions = ACTIONS.filter((action) => action.optional !== true)
+  const optionalActions = ACTIONS.filter((action) => action.optional === true)
 
   return (
     <div data-ykg-root className="bg-layer border border-line rounded-lg text-label">
@@ -565,22 +580,52 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
             note={running ? '有任务在跑，先等它结束或者取消' : '从零到一次提交，按这个顺序点'}
           />
           <div data-ykg-actions className="grid grid-cols-1 gap-2 @[30rem]:grid-cols-2 @[52rem]:grid-cols-3">
-            {ACTIONS.map((action) => (
+            {requiredActions.map((action) => (
               <ActionCard
                 key={action.kind}
                 action={action}
                 busy={busy === action.kind}
-                disabled={busy !== '' && busy !== action.kind}
+                // 任务运行时**所有**卡片都禁用，包括正在跑的那张：它过去只标
+                // aria-busy 但仍是可点的（disabled 只挡了别的卡），于是双击
+                // 「初始化」会再起一个 setup —— 两个 pip 同时在同一个 venv 里写。
+                disabled={busy !== ''}
                 onClick={() => void runJob(action.kind, action.path, action.body)}
               />
             ))}
           </div>
+          {optionalActions.length > 0 && (
+            <div className="mt-3">
+              <div className="mb-1.5 text-xs text-muted">可选组件 · 不装也能跑完整条流水线</div>
+              <div data-ykg-optional className="grid grid-cols-1 gap-2 @[30rem]:grid-cols-2">
+                {optionalActions.map((action) => (
+                  <ActionCard
+                    key={action.kind}
+                    action={action}
+                    busy={busy === action.kind}
+                    disabled={busy !== ''}
+                    onClick={() => void runJob(action.kind, action.path, action.body)}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
           {running && (
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <Button label="取消任务" variant="ghost" small glyph="stop" busy={false} onClick={() => void cancel()} />
               <span className="text-muted text-xs min-w-0">
                 取消只停调度；已经在跑的子进程会走完当前这一步。
               </span>
+            </div>
+          )}
+          {/*
+            失败提示放在**触发它的地方**。原来只在底部日志区渲染，而动作卡片在页面顶部：
+            点「体检」失败后用户的视线停在按钮上，得先滚到最下面才知道为什么没反应。
+            这里只保留这一处 role="alert" —— 同样的话两处渲染会被读屏念两遍。
+          */}
+          {error !== '' && (
+            <div role="alert" className="mt-3 flex items-start gap-2 rounded-md border border-line-2 px-2.5 py-2">
+              <span className="shrink-0 mt-0.5 text-danger" data-ykg-glyph="warn" aria-hidden="true" />
+              <span className="text-danger text-sm break-words min-w-0">{error}</span>
             </div>
           )}
         </section>
@@ -687,7 +732,11 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
           </div>
         </section>
 
-        {(log.length > 0 || busy !== '' || error !== '' || notice !== '') && (
+        {/*
+          不再因为 error 而出现：失败提示已经渲染在动作区（role="alert"），
+          这里只会多一个空的「（没有输出）」框 —— 一次失败，两处噪音。
+        */}
+        {(log.length > 0 || busy !== '' || notice !== '') && (
           <section className="px-4 py-4">
             <div className="flex items-center gap-2 mb-2 flex-wrap">
               <span className="text-sm text-label font-medium">日志</span>
@@ -707,38 +756,40 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
                 <Button label="清空" variant="ghost" small busy={false} disabled={log.length === 0} onClick={() => setLog([])} />
               </div>
             </div>
-            {error !== '' && (
-              <div role="alert" className="flex items-start gap-2 rounded-md border border-line-2 px-2 py-1.5 mb-2">
-                <span className="shrink-0 mt-0.5 text-danger" data-ykg-glyph="warn" aria-hidden="true" />
-                <span className="text-danger text-sm break-words min-w-0">{error}</span>
-              </div>
-            )}
+
+            {/*
+              tabIndex: a scroll container that cannot take focus is a scroll
+              container a keyboard user cannot scroll (WCAG 2.1.1). The ring is
+              what tells them where the keys are about to go.
+            */}
             <pre
               ref={logRef}
               data-ykg-log
-              className="bg-page border border-line rounded-md px-2.5 py-2 text-xs font-mono leading-relaxed text-label max-h-64 overflow-auto whitespace-pre-wrap break-words @[40rem]:max-h-80"
+              tabIndex={0}
+              aria-label="任务日志"
+              className="bg-page border border-line rounded-md px-2.5 py-2 text-xs font-mono leading-relaxed text-label max-h-64 overflow-auto whitespace-pre-wrap break-words focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent @[40rem]:max-h-80"
             >
-              {log.length === 0 ? '（等待输出…）' : log.join('\n')}
+              {log.length === 0 ? (busy !== '' ? '（等待输出…）' : '（没有输出）') : log.join('\n')}
             </pre>
           </section>
         )}
       </div>
 
-      {dirty && (
+      {/*
+        按 pending 而不是 dirty 决定是否出现：dirty 只说明"用户动过草稿"，
+        改回原值后它仍是 true，于是底部一直挂着一条「没有实际改动」的栏。
+      */}
+      {pending.length > 0 && (
         <div
           data-ykg-save
           className="sticky bottom-0 z-10 flex items-center gap-3 border-t border-line-2 bg-layer-2 px-4 py-2.5 rounded-b-lg"
         >
           <div className="min-w-0 flex-1">
-            <div className="text-label text-sm">
-              {pending.length === 0 ? '没有实际改动' : pending.length + ' 项未保存'}
+            <div className="text-label text-sm">{pending.length} 项未保存</div>
+            <div className="text-muted text-xs truncate" title={pendingNames.join('、')}>
+              {pendingNames.slice(0, 3).join('、')}
+              {pending.length > 3 ? ' 等 ' + pending.length + ' 项' : ''}
             </div>
-            {pending.length > 0 && (
-              <div className="text-muted text-xs truncate">
-                {pending.slice(0, 3).map(labelFor).join('、')}
-                {pending.length > 3 ? ' 等 ' + pending.length + ' 项' : ''}
-              </div>
-            )}
           </div>
           <div className="ml-auto flex items-center gap-1 shrink-0">
             <Button label="还原" variant="ghost" small busy={false} onClick={revert} />
@@ -776,8 +827,18 @@ function PanelHeader(props: {
   blockedCount: number
   onRefresh: () => void
 }): React.ReactElement {
-  const tone: StatusItem['level'] = props.probing ? 'missing' : props.ready ? 'ok' : 'warn'
-  const label = props.probing ? '探测中' : props.ready ? '就绪' : props.measured ? '待补齐' : '未探测'
+  // 「探测中」过去借 missing 这一档，于是打开面板的第一眼是一个红色告警图标
+  // —— 正在做的事被画成了"这里有问题"。探测中用旋转图标 + 中性色。
+  //
+  // 「就绪」也只说 ready（venv + 依赖 + CLI），而 Kaggle 凭据与 LLM 通道不在
+  // ready 的判据里：只看 ready 会出现头部「就绪」、下面「1 项待处理」的自相矛盾。
+  // 所以只要有非 ok 的行，头部就降一档说「部分就绪」。
+  const probing = props.probing
+  const partial = !probing && props.measured && props.blockedCount > 0
+  const tone: StatusItem['level'] = probing || partial || !props.ready ? 'warn' : 'ok'
+  const glyph: GlyphName = probing ? 'spin' : LEVEL_GLYPH[tone]
+  const toneClass = probing ? 'text-muted' : LEVEL_TONE[tone]
+  const label = probing ? '探测中' : props.ready ? (partial ? '部分就绪' : '就绪') : props.measured ? '待补齐' : '未探测'
   return (
     <div className="flex items-start gap-3">
       <span
@@ -793,7 +854,7 @@ function PanelHeader(props: {
         <div className="flex items-center gap-2 flex-wrap">
           <h3 className="text-label font-medium">Kaggle 自动参赛</h3>
           <span className="inline-flex items-center gap-1 rounded-full border border-line-2 px-1.5">
-            <span className={LEVEL_TONE[tone]} data-ykg-glyph={LEVEL_GLYPH[tone]} aria-hidden="true" />
+            <span className={toneClass} data-ykg-glyph={glyph} aria-hidden="true" />
             <span className="text-muted text-xs">{label}</span>
           </span>
         </div>
@@ -814,7 +875,17 @@ function PanelHeader(props: {
           </div>
         )}
       </div>
-      <Button label="刷新" variant="ghost" small glyph="pulse" busy={props.refreshing} disabled={props.busy} onClick={props.onRefresh} />
+      {/* disabled 带上 refreshing：refreshStatus 没有 in-flight 守卫，连点会发
+          出多个并发请求，先回来的那个还会把 refreshing 提前置回 false。 */}
+      <Button
+        label="刷新"
+        variant="ghost"
+        small
+        glyph="pulse"
+        busy={props.refreshing}
+        disabled={props.busy || props.refreshing}
+        onClick={props.onRefresh}
+      />
     </div>
   )
 }
@@ -862,7 +933,10 @@ function ActionCard(props: {
         aria-hidden="true"
       />
       <span className="min-w-0 flex-1">
-        <span className="block text-sm text-label">{props.action.label}</span>
+        <span className="block text-sm text-label">
+          {props.action.label}
+          {props.action.optional === true ? <span className="ml-1.5 text-xs text-muted">可选</span> : null}
+        </span>
         <span className="mt-0.5 block text-xs text-muted break-words">{props.action.hint}</span>
       </span>
     </button>
@@ -917,8 +991,18 @@ function FieldGroup(props: {
   disabled: boolean
   onChange: (key: keyof Settings, value: string | boolean | number) => void
 }): React.ReactElement {
+  const groupRef = React.useRef<HTMLDetailsElement | null>(null)
+  // 只应用初始展开状态：props.open 是固定值，之后由用户自己决定开合。
+  React.useEffect(() => {
+    const node = groupRef.current
+    if (node) node.open = props.open
+  }, [])
   return (
-    <details data-ykg-group open={props.open} className="group border-t border-line first:border-t-0">
+    // 不用 `open={props.open}`：那是受控属性，每次重渲染都会被写回，
+    // 于是「展开一个默认收起的组 → 在字段里打字 → setDraft 触发重渲染」
+    // 会让组当场收起，正在编辑的输入框从屏幕上消失。React 也没有
+    // details 的 defaultOpen，所以在挂载时直接写这一次 DOM。
+    <details ref={groupRef} data-ykg-group className="group border-t border-line first:border-t-0">
       <summary className="flex items-center gap-2 py-2 px-1 -mx-1 rounded-md hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
         <span data-ykg-chevron className="shrink-0 text-muted" data-ykg-glyph="arrow" aria-hidden="true" />
         <span className="shrink-0 text-sm text-label font-medium">{props.title}</span>
@@ -927,8 +1011,13 @@ function FieldGroup(props: {
             {'改 ' + props.changed}
           </span>
         )}
-        <span className="min-w-0 flex-1 truncate text-right text-xs text-muted">{props.note}</span>
       </summary>
+      {/*
+        分组说明不再挤在 summary 右侧那截被 truncate 的宽度里。收起时它只剩
+        半句（"改动会立刻用于下…"），而这类说明恰恰是"改了之后会发生什么"，
+        半句比没有更容易读错。展开后在字段上方完整给一行。
+      */}
+      <p className="mb-2 text-xs text-muted break-words">{props.note}</p>
       <div className="grid grid-cols-1 gap-3 pb-3 pt-1 @[34rem]:grid-cols-2">
         {props.fields.map((field) => (
           <Field
@@ -1012,7 +1101,7 @@ function Field(props: {
             aria-pressed={revealed}
             disabled={props.disabled}
             onClick={() => setRevealed((previous) => !previous)}
-            className="shrink-0 rounded-md border border-line px-2 py-1 text-xs text-muted hover:bg-hover hover:text-label transition-colors disabled:opacity-50"
+            className="shrink-0 rounded-md border border-line px-2 py-1.5 text-xs text-muted hover:bg-hover hover:text-label transition-colors disabled:opacity-50"
           >
             {revealed ? '隐藏' : '显示'}
           </button>
@@ -1090,7 +1179,10 @@ function Button(props: {
   glyph?: GlyphName
 }): React.ReactElement {
   const variant = props.variant ?? 'secondary'
-  const size = props.small === true ? 'px-2 py-1 text-xs' : 'px-3 py-1.5 text-sm'
+  // 24px square is the WCAG 2.5.8 floor for a pointer target and this shell is
+  // often used at 125% scaling, so the small variant keeps the same vertical
+  // padding as the normal one and only shrinks the type.
+  const size = props.small === true ? 'px-2.5 py-1.5 text-xs' : 'px-3 py-2 text-sm'
   const tone =
     variant === 'primary'
       ? 'border border-transparent bg-[var(--dsw-alias-button-primary-fill)] text-[var(--dsw-alias-label-primary-foreground)]'

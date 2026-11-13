@@ -275,17 +275,6 @@ export async function authorizeRequest(
   return { ok: true }
 }
 
-/**
- * Structural-only check, kept for callers that have no credentials service.
- *
- * It is the transport fence plus "a session cookie exists" — never enough on a
- * host that can verify, so the routes prefer {@link authorizeRequest}.
- */
-export function hasSessionCookie(req: { headers: HeaderBag }, options: TrustOptions = {}): boolean {
-  if (!isTrustedTransport(req, options)) return false
-  const raw = headerValue(req.headers, 'cookie')
-  return typeof raw === 'string' && /(?:^|;\s*)dsh-auth-[^=]+=\S/u.test(raw)
-}
 /** True when a cookie value has the host's three-segment signed shape. */
 export function looksSigned(value: string | undefined): boolean {
   if (value === undefined || value === '') return false

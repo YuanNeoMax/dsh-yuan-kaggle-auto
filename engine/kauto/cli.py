@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 from . import iter as kiter
-from . import kapi, model, prep, skillbridge, storage
+from . import kapi, model, prep, skillbridge, storage, subcheck
 # 提交闭环单独成模块（见 submit.py 顶部说明）：
 # 这五个函数是**外部状态变更**的唯一通道，和本地命令混在一起时不好审查。
 from .submit import (cmd_receipt, cmd_submit, _check_entered,  # noqa: F401
@@ -164,10 +164,13 @@ def _info_from_kapi(slug: str) -> dict:
     except Exception:
         meta = {}
     out: dict = {"slug": slug, "source": "kapi"}
+    # 直接调，不再 hasattr 探测：site_api 就在 kapi 里（:322），探测恒真 ——
+    # 那种写法只会把"函数哪天被删了"变成一条「GetCompetition 不可用」的假错误，
+    # 让读者以为是 Kaggle 那边的问题。
     raw = kapi.site_api(
         f"/api/i/competitions.CompetitionService/GetCompetition"
         f"?competitionName={kapi.urllib.request.quote(slug)}"
-    ) if hasattr(kapi, "site_api") else {"ok": False}
+    )
     if raw.get("ok"):
         data = raw.get("data") or {}
         out.update({
@@ -271,7 +274,11 @@ def _validate_local(slug: str) -> int:
         print(f"读不出 submission.csv：{e}")
         return 1
     sample = pd.read_csv(sample_p, low_memory=False) if sample_p.exists() else None
-    test = pd.read_csv(test_p, low_memory=False) if test_p.exists() else out
+    # 没有 test.csv 时传 None，**不要**退回 submission 自己 ——
+    # 那样 id 对齐比较的两侧是同一份数据，恒真且无从察觉。
+    test = pd.read_csv(test_p, low_memory=False) if test_p.exists() else None
+    if test is None:
+        print("  INFO  没有 test.csv，跳过 id 顺序对齐（仅与 sample_submission 比对格式）")
     meta = {}
     try:
         from . import prep as _prep
@@ -320,8 +327,17 @@ def _validate_local(slug: str) -> int:
 
 
 def _iter_checks(result: dict):
-    """把 subcheck 的结果摊成 (名称, 通过?, 说明) —— 两种返回形态都认。"""
-    problems = result.get("problems") or []
+    """把 subcheck 的结果摊成 (名称, 通过?, 说明)。
+
+    ## 为什么不再补五行 PASS
+
+    `check()` 的约定是**有问题就 raise**，正常返回的字典里只有 rows / columns /
+    n_unique_values / prediction_kind / official_rules_applied —— 没有逐项结论。
+    这里原本在拿不到 `checks` 列表时硬写 columns/rows/ids/empty/finite 五项 True，
+    于是屏幕上出现五行 PASS，而其中 ids 那条可能压根没跑（缺 test.csv）。
+    没有证据的 PASS 比没有 PASS 更糟：它让人以为查过了。
+    现在只报真拿到的事实。
+    """
     checks = result.get("checks")
     if isinstance(checks, list):
         for item in checks:
@@ -330,10 +346,18 @@ def _iter_checks(result: dict):
             elif isinstance(item, (list, tuple)) and len(item) >= 2:
                 yield str(item[0]), item[1], (item[2] if len(item) > 2 else "")
         return
-    for name in ("columns", "rows", "ids", "empty", "finite"):
-        yield name, True, ""
-    for problem in problems:
+    for problem in result.get("problems") or []:
         yield str(problem)[:90], False, ""
+    rows = result.get("rows")
+    if rows is not None:
+        cols = result.get("columns") or []
+        yield "shape", True, f"{rows} 行 / {len(cols)} 列"
+    if result.get("n_unique_values") is not None:
+        kind = str(result.get("prediction_kind"))
+        yield "prediction", True, f"{kind}，{result.get('n_unique_values')} 个不同取值"
+    applied = result.get("official_rules_applied")
+    if applied is not None:
+        yield "official-rules", True, f"应用 {applied} 条"
 
 
 def cmd_rules(args) -> int:
@@ -610,7 +634,10 @@ def _status_from_kapi(slug: str, limit: int = 5) -> dict:
         rows = kapi._parse_submissions_table(kapi.submissions(slug))
         out["submissions"] = rows[:limit]
         scored = [float(r["publicScore"]) for r in rows if r.get("publicScore")]
-        out["best_public"] = max(scored) if scored else None
+        # 不叫 best_public：这里不知道指标方向。logloss / rmse 越小越好，
+        # max() 给的是**最差**一次，而字段名会替读者下一个错误结论。
+        out["public_score_min"] = min(scored) if scored else None
+        out["public_score_max"] = max(scored) if scored else None
     except Exception as e:
         out["submissions_error"] = str(e)[:200]
     return out
@@ -851,27 +878,59 @@ def cmd_prune(args) -> int:
     print(f"        当前融合池 {n_pool} 个候选；归档里有完整产物，"
           f"融合会从 archive/ 读，不依赖 gen_。")
 
+    # 结构化摘要：上面那些行是给人读的，这一行是给工具层读的。
+    # 没有它的时候，kaggle_prune 的返回里只有一个 exit code —— 而 exit 0
+    # 既可能是"删了 12 个"，也可能是"本来就没有可删的"。
+    summary = {
+        "slug": args.slug,
+        "candidates": len(gens),
+        "protected": len(protected),
+        "removable": len(removable),
+        "removable_bytes": int(total),
+        "pool": n_pool,
+    }
+
     if args.dry_run:
         for g in removable[:20]:
             print(f"          - {g.name}")
         if len(removable) > 20:
             print(f"          … 另 {len(removable)-20} 个")
         print("\n[prune] --dry-run，未删除。确认后加 --yes 执行。")
+        _p({**summary, "dry_run": True, "removed": 0, "freed_bytes": 0, "failed": []})
         return 0
 
     if not args.yes:
         print("\n[prune] 未加 --yes，未删除。")
+        _p({**summary, "dry_run": False, "removed": 0, "freed_bytes": 0,
+            "failed": [], "note": "未加 --yes，未删除"})
         return 2
 
     import shutil as _sh
     n_ok = 0
+    freed = 0
+    failed: list[str] = []
     for g in removable:
+        # 按"目录真的没了"计数，而不是按"我调用过 rmtree"计数 ——
+        # ignore_errors=True 会把 PermissionError 静默吞掉，
+        # 旧写法于是打印「已清理 N 个」，实际一个都没删。
+        size = sum(f.stat().st_size for f in g.rglob("*") if f.is_file())
         try:
-            _sh.rmtree(g, ignore_errors=True)
-            n_ok += 1
+            _sh.rmtree(g)
         except Exception:
             pass
-    print(f"[prune] 已清理 {n_ok} 个目录，释放约 {total/1024:.0f} KB")
+        if g.exists():
+            failed.append(g.name)
+            continue
+        n_ok += 1
+        freed += size
+    print(f"[prune] 已清理 {n_ok} 个目录，释放约 {freed/1024:.0f} KB")
+    if failed:
+        print(f"[prune] 有 {len(failed)} 个目录删不掉（可能仍被占用）："
+              f"{'、'.join(failed[:5])}{' …' if len(failed) > 5 else ''}")
+        _p({**summary, "dry_run": False, "removed": n_ok, "freed_bytes": int(freed),
+            "failed": failed})
+        return 1
+    _p({**summary, "dry_run": False, "removed": n_ok, "freed_bytes": int(freed), "failed": []})
     return 0
 
 
@@ -926,8 +985,15 @@ def cmd_iterate(args) -> int:
     return 0
 
 
-def cmd_write_sub(args) -> int:
-    """生成 submission.csv。
+def _write_sub(slug: str) -> dict:
+    """生成 submission.csv，**陈旧预测自动退回全量重训**。
+
+    ## 为什么抽成函数：两条路径曾经不一致
+
+    `write-sub` 会接住"预测与当前特征集不一致"并退回全量重训；而 `run` 里
+    同样这一步是内联写的（`submission_from_best if npy 存在 else write_submission`），
+    没有这层回退 —— 于是同一个陈旧预测，`run` 整条链路直接抛异常中断，
+    `write-sub` 却会重算。同一件事两套行为，正是要避免的路径漂移。
 
     ## 预测陈旧时**必须重算**，不能复用旧 npy
 
@@ -940,19 +1006,25 @@ def cmd_write_sub(args) -> int:
     现在 `submission_from_best` 会比对 features_fingerprint，
     发现陈旧就抛 KaggleError —— 这里接住它，改走全量重训（真算一次预测）。
     """
-    work = kapi.work_dir(args.slug)
+    work = kapi.work_dir(slug)
     if (work / "best_test_pred.npy").exists():
         try:
-            _p(kiter.submission_from_best(args.slug))
-            return 0
+            return kiter.submission_from_best(slug)
         except Exception as e:
             # 仅在"陈旧"这一种情况下退到重训；其它错误照原样抛出，
             # 否则会把 shape 错误之类的真问题吞掉。
             msg = str(e)
             if "预测文件与当前特征集不一致" not in msg:
                 raise
-            print(f"[kauto] 预测已陈旧，改为全量重训（原预测不再可用）\n{msg}\n")
-    _p(model.write_submission(args.slug))
+            # 提示走 stderr：stdout 是给宿主解析的 JSON 通道。
+            print(f"[kauto] 预测已陈旧，改为全量重训（原预测不再可用）\n{msg}\n",
+                  file=sys.stderr)
+    return model.write_submission(slug)
+
+
+def cmd_write_sub(args) -> int:
+    """生成 submission.csv（逻辑见 _write_sub）。"""
+    _p(_write_sub(args.slug))
     return 0
 
 
@@ -981,7 +1053,11 @@ def cmd_run(args) -> int:
     try:
         from .submit import _deadline_gate
         deadline = _deadline_gate(args.slug)
-    except Exception:
+    except Exception as e:
+        # 查不到就按「未截止」继续（宁可多跑一次，也不要因为查询失败
+        # 把一次正常的运行拦下），但要说出来 —— 静默放行会让人以为查过了。
+        print(f"[kauto] 截止时间查询失败（{str(e)[:120]}），按未截止继续",
+              file=sys.stderr)
         deadline = {"ok": True}
     skip_iterate = False
     if not deadline.get("ok"):
@@ -1057,10 +1133,9 @@ def cmd_run(args) -> int:
                 steps[-1]["fatal"] = False
                 print(f"[kauto] 融合跳过（{str(e)[:160]}），继续用单模", file=sys.stderr)
 
-        sub = step("write-sub", lambda: (
-            kiter.submission_from_best(args.slug)
-            if (kapi.work_dir(args.slug) / "best_test_pred.npy").exists()
-            else model.write_submission(args.slug)))
+        # 与 `write-sub` 子命令同一个实现（陈旧预测退回重训），
+        # 避免同一步骤在两条路径上有两种行为。
+        sub = step("write-sub", lambda: _write_sub(args.slug))
         _p(sub)
 
         # 交给 skill 做最后一道形状校验，过了才允许提交
@@ -1113,11 +1188,16 @@ def cmd_run(args) -> int:
                     print(f"[kauto] 未在时限内出分（{w['status']}），收据已写")
         else:
             print("\n[kauto] 已生成 submission，未提交（加 --yes 才会推到 Kaggle）")
-    except Exception:
-        _p({"steps": steps})
+    except Exception as e:
+        # step() 已经把「哪一步失败」打到 stderr，但 prepare 之外的失败点
+        # （比如 _pre_submit_gate 自己抛）不会经过它。这里补一行，并让
+        # stdout 的 JSON 里也有 error —— 否则工具层只能看到一个 exit 2。
+        steps.append({"step": "abort", "ok": False, "error": str(e)[:800]})
+        print(f"[kauto] 中断：{e}", file=sys.stderr)
+        _p({"steps": steps, "ok": False, "error": str(e)[:800]})
         return 2
 
-    _p({"steps": steps, "submission": str(kapi.work_dir(args.slug) / "submission.csv")})
+    _p({"steps": steps, "ok": True, "submission": str(kapi.work_dir(args.slug) / "submission.csv")})
     return 0
 
 
@@ -1338,6 +1418,13 @@ def main(argv: list[str] | None = None) -> int:
         # 两套凭据视图不一致），不该以 traceback 形态抛出来。
         print(f"[kauto] {e}", file=sys.stderr)
         return 2
+    except subcheck.SubmissionInvalid as e:
+        # 自检不过是一条**正常结论**（形状不对、id 对不上），不是程序崩了。
+        # 原来它一路冒出 main 变成 traceback，调用方（插件 / 脚本）只能看到
+        # 一堆栈帧，读不出"哪里不对"。退出码 1 = 校验未通过，与 validate
+        # 的正常失败一致。
+        print(f"[kauto] {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

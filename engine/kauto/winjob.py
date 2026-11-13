@@ -147,7 +147,20 @@ def create_job(memory_mb: int = 4096, active_processes: int = 8,
 
 
 def assign(job, pid: int) -> None:
-    """把进程塞进 Job。必须在子进程开始干活之前调用。"""
+    """把进程塞进 Job。
+
+    ## 诚实的边界：这里有极短的窗口
+
+    本函数按 pid 事后加入，所以从 `Popen()` 返回到 `AssignProcessToJobObject`
+    成功之间，子进程已经能执行指令 —— 它若在这几毫秒里自己 createprocess，
+    那个孙进程不受本 Job 约束。
+
+    彻底消除需要 `CREATE_SUSPENDED` 起进程、assign 之后再 resume 主线程
+    （Popen 不暴露主线程 handle，得自己 OpenThread + ResumeThread）。
+    没做，是因为非容器路径**本来就不是安全边界**：它只限资源（内存/进程数/
+    CPU 时间），文件隔离在 AppContainer 那一档，而 `cmd_doctor` 会把
+    `isolation` 三层各自的实际状态报出来，读者不会误以为这里拦得住逃逸。
+    """
     k32 = _k32()
     k32.OpenProcess.restype = wintypes.HANDLE
     k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]

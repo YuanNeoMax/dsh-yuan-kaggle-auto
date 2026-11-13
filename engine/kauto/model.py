@@ -183,13 +183,34 @@ def build_matrix(frames: list[pd.DataFrame], train_ref: pd.DataFrame, meta: dict
 
     相比早期版本的改进（都是实测出来后补的）：
     1. 文本数值列先尝试解析（千分位/百分号/货币/单位），成功则按数值使用；
-    2. 频次编码后检查是否退化成常数 —— 退化列改用哈希编码并记录告警；
-    3. 返回的第三个元素除了类别列，还带上 `report`（每列的编码方式与是否退化）。
+    2. 频次编码后按两条判据丢弃无效列 —— 编码后退化成常数，或在待预测侧
+       覆盖率不足一半。这两类都**丢弃**（不保留一个占位的哈希列：树在
+       训练集从未见过的档位上分裂不出任何东西）；
+    3. 返回四个值：frames 的编码结果、保留的列名、类别列、以及 `report`
+       （每列的编码方式、被丢掉哪些列、丢它的理由与覆盖率）。
     """
     drop = {meta["id_col"], *meta["target_cols"]}
     feats = [c for c in train_ref.columns if c not in drop]
+    holdout = frames[1:]
 
-    num, cat, text_coerced, degraded = [], [], [], []
+    dropped: list[str] = []
+    degraded: list[str] = []
+    # 为什么丢 —— 只留一个列名列表时，事后无法区分"这列是常数"和
+    # "这列在测试集里半数以上没见过"，而两者该做的处理完全不同。
+    dropped_reason: dict[str, str] = {}
+
+    # 待预测侧整列缺席：那些行对**任何**编码都没有这个维度的取值，留着一列全 NaN
+    # 只会让模型学到一个训练时有值、上线时恒缺失的分裂。更直接的后果是崩：
+    # 下面所有 `df[c]` 都是裸下标，test.csv 少一列就 KeyError，整条 baseline 挂掉。
+    absent = [c for c in feats if holdout and any(c not in df.columns for df in holdout)]
+    if absent:
+        feats = [c for c in feats if c not in absent]
+        for c in absent:
+            dropped.append(c)
+            degraded.append(c)
+            dropped_reason[c] = "待预测侧没有这一列"
+
+    num, cat, text_coerced = [], [], []
     for c in feats:
         if pd.api.types.is_numeric_dtype(train_ref[c]):
             num.append(c)
@@ -200,6 +221,9 @@ def build_matrix(frames: list[pd.DataFrame], train_ref: pd.DataFrame, meta: dict
             cat.append(c)
 
     freq = {c: train_ref[c].astype("string").value_counts(normalize=True) for c in cat}
+    # 序数映射只用于频次编码失效的等频列（见下文的 ordinal 分支）。
+    # 排序后给整数，保证同一份数据每次跑出来的编码一致。
+    ordmap: dict[str, dict[str, int]] = {}
 
     # ── 频次编码的失效判据，必须建在**编码后**的列上 ──────────────────────
     #
@@ -255,25 +279,42 @@ def build_matrix(frames: list[pd.DataFrame], train_ref: pd.DataFrame, meta: dict
     # 丢掉 Name/Cabin/Ticket 三列 → CV 0.8137（+1.2pp）。
     ENC_DISTINCT_MIN = 2
     ENC_COVERAGE_MIN = 0.5
-    holdout = frames[1:]
-    dropped: list[str] = []
+    # 频次编码对**等频**列没有任何区分度：两个取值各占一半时都被映射成 0.5，
+    # 编码后的列退化成常数 —— 但列本身并非没有信息，是这套编码表达不了。
+    # 这类列改用序数编码（按取值排序给整数），否则"退化即丢弃"会把
+    # 一个真实可用的二值特征（各 50% 的第二类别、城市二元标记）直接扔掉。
+    ordinal: list[str] = []
     for c in cat:
         enc = train_ref[c].astype("string").map(freq[c])
         distinct = int(enc.nunique(dropna=True))
-        if distinct < ENC_DISTINCT_MIN:
-            degraded.append(c)
-            dropped.append(c)
-            continue
+        raw_distinct = int(train_ref[c].astype("string").nunique(dropna=True))
         if holdout:
             seen = [float(df[c].astype("string").map(freq[c]).notna().mean())
                     for df in holdout]
             coverage = min(seen)          # 取最差的一侧，宁可保守
         else:
             coverage = 1.0                # 无可比侧 → 覆盖率不作判据
+        # 覆盖率先判：它对"每行唯一"的 ID 列与"等频但测试集全新"的列同样适用，
+        # 而这两类都该丢。若先判 distinct，Name 会被判成等频列走序数编码，
+        # 于是训练集里每个名字一个整数、测试集全是 NaN，白占一列。
         if coverage < ENC_COVERAGE_MIN:
             degraded.append(c)
             dropped.append(c)
+            dropped_reason[c] = (f"待预测侧覆盖率 {coverage:.1%}"
+                                 f"（阈值 {ENC_COVERAGE_MIN:.0%}）")
+            continue
+        if distinct < ENC_DISTINCT_MIN:
+            if raw_distinct >= ENC_DISTINCT_MIN:
+                ordinal.append(c)
+                continue
+            degraded.append(c)
+            dropped.append(c)
+            dropped_reason[c] = f"只有 {raw_distinct} 个取值，本身没有信息"
+            continue
     cat = [c for c in cat if c not in dropped]
+    for c in ordinal:
+        values = sorted(train_ref[c].astype("string").dropna().unique())
+        ordmap[c] = {v: i for i, v in enumerate(values)}
     coverage_report = {c: round(float(frames[1][c].astype("string").map(freq[c]).notna().mean()), 4)
                        for c in cat} if holdout else {}
 
@@ -344,7 +385,8 @@ def build_matrix(frames: list[pd.DataFrame], train_ref: pd.DataFrame, meta: dict
 
             m[c] = arr
         for c in cat:
-            # 退化列已从 cat 里剔除（见上文 dropped），所以这里只会走频次编码。
+            # 频次编码。等频列已被移到 ordinal（见上文），它们不在这里编码；
+            # 被丢弃的列也已从 cat 里剔除。
             #
             # 关键细节：**未在训练集出现过的取值映射为 NaN，不填 0**。
             # 旧代码 `.fillna(0.0)` 把"没见过的取值"塞进"频次为 0"这一档，
@@ -353,15 +395,32 @@ def build_matrix(frames: list[pd.DataFrame], train_ref: pd.DataFrame, meta: dict
             # 置 NaN 才是诚实的表达：这列对这个样本没有可用信息，
             # 交给 LightGBM 当缺失值走默认分支。
             m[c] = df[c].astype("string").map(freq[c]).astype(float)
+        for c in ordinal:
+            # 未见过的取值同样是 NaN，理由与频次编码一致：
+            # 塞一个训练时不存在过的档位等于给模型错误语义。
+            m[c] = df[c].astype("string").map(ordmap[c]).astype(float)
         out.append(m)
 
     keep = [c for c in out[0].columns if out[0][c].notna().any()]
+    # keep 会顺手剔掉"参考帧里整列都是缺失值"的列（全 NaN 的列对模型没有任何
+    # 一个可分裂的点）。这一步过去是**静默**的：它既不在 categorical_dropped
+    # 里，也不在 nonfinite_cleaned 里，于是 report 的 numeric_native 说"这列在用"、
+    # 实际矩阵里却没有 —— 事后想核对"到底哪些列进了模型"对不上账。
+    all_missing = [c for c in out[0].columns if c not in keep]
     report = {
         "numeric_native": [c for c in num if c not in text_coerced],
         "numeric_from_text": text_coerced,
         "categorical_freq": [c for c in cat if c not in degraded],
+        # 频次编码退化（等频）但列本身有信息 -> 改用序数编码保留。
+        "categorical_ordinal": list(ordinal),
+        "categorical_ordinal_levels": {c: len(ordmap.get(c, {})) for c in ordinal},
+        # 键名里的 "hash" 是历史遗留：这些列早先据说改用哈希编码，实际
+        # 从未实现过，现在是直接丢弃。键名保留是因为 baseline.json 里已有
+        # 这个字段、iter.py 也从这里读 degraded_columns；改成新名会让仓库外
+        # 已有的 work 目录读不到自己的旧记录。
         "categorical_hash_degraded": degraded,
         "categorical_dropped": dropped,
+        "categorical_dropped_reason": dropped_reason,
         # 被丢弃列在**待预测侧**的覆盖率（诊断用：解释"为什么丢它"）
         "categorical_dropped_coverage": {
             c: round(float(frames[1][c].astype("string").map(freq[c]).notna().mean()), 4)
@@ -372,6 +431,11 @@ def build_matrix(frames: list[pd.DataFrame], train_ref: pd.DataFrame, meta: dict
         # 被清洗过 inf/极端量级的列，显式暴露：
         # 这些列大概率来自单位错误或除零，值得人看一眼原始数据
         "nonfinite_cleaned": sorted(set(inf_fixed)),
+        # 参考帧里整列都是缺失值 → 没有可分裂的点，不进特征矩阵。
+        # 与 categorical_dropped 分开记：那个是"编码方式表达不了"，
+        # 这个是"这一列本来就没有值"，处理方式完全不同（前者要重编码，
+        # 后者只能去找数据源）。
+        "dropped_all_missing": all_missing,
     }
     return [m[keep] for m in out], keep, cat, report
 
@@ -531,8 +595,8 @@ def run_baseline(slug: str, folds: int = 5, seed: int = 42) -> dict:
             "\x1f".join(sorted(feats)).encode("utf-8")
         ).hexdigest()[:16],
         "categorical_encoded_as_freq": cat[:20],
-        # 列体检：哪些文本列被救成数值、哪些列退化到哈希编码。
-        # 退化列意味着"这列原来是文本、被压得没有区分度"，必须显式暴露，
+        # 列体检：哪些文本列被救成数值、哪些类别列被丢弃以及为什么。
+        # 丢弃意味着"这列原来是文本、压完没有区分度"，必须显式暴露，
         # 否则模型少一组特征而分数上看不出来。
         "columns": col_report,
         "degraded_columns": col_report.get("categorical_hash_degraded", []),
@@ -663,7 +727,13 @@ def write_submission(slug: str) -> dict:
             out.insert(0, sample.columns[0], id_values)
             out = out[[c for c in sample.columns if c in out.columns]]
             return _write_sub(out, meta, work, sample, test)
-        p = decode(mdl.predict(Xtest), cats) if not want_proba else mdl.predict_proba(Xtest)[:, 1]
+        # 与 run_baseline 同一口径：**只有二分类**才把 [:, 1] 当预测值。
+        # 多分类时 [:, 1] 是"第 2 类的概率"，落进单列提交里既不是标签也不是
+        # 该交的概率（多分类要交概率得每类一列，那是上面 is_proba_sub 的分支，
+        # 已经 return 了）。这里写死 [:, 1] 会让三分类比赛的 submission
+        # 变成一列 0~1 的浮点数，校验器只看行数列名，拦不住。
+        p = (mdl.predict_proba(Xtest)[:, 1] if want_proba and len(cats) == 2
+             else decode(mdl.predict(Xtest), cats))
 
     # ── id 列的取法（id_values 已在上面按同一口径算好）────────────────────
     #
@@ -677,8 +747,12 @@ def write_submission(slug: str) -> dict:
     #
     # 取法优先级：meta 里的 id_col → sample 的首列（若 test 里有同名列）→ 行号。
     # 行号兜底与 sample_submission 的行序一一对应，是安全的（Kaggle 按行序对齐）。
-    if sample is not None:
+    if sample is not None and len(sample.columns) >= 2:
         out = pd.DataFrame({sample.columns[0]: id_values, sample.columns[1]: p})
+    elif sample is not None:
+        # sample 只有 id 一列：没有"预测值该叫什么"的线索，用 target 名。
+        # 旧代码直接取 sample.columns[1] —— IndexError，而且发生在重训之后。
+        out = pd.DataFrame({sample.columns[0]: id_values, target: p})
     else:
         out = pd.DataFrame({(id_col or "id"): id_values, target: p})
     return _write_sub(out, meta, work, sample, test)
