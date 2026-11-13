@@ -345,4 +345,19 @@ CSS 里的 `animation: ykg-pulse` 一直在跑，屏幕上没有任何东西在�
 并且改完必须验证断言真的会红 —— 把 `save` 的 try/catch 临时删掉，测试确实报了 `catches a rejected mutate()` 失败，再恢复。
 **一条从来不会红的断言，和一个没有断言的测试，行为上是一样的。**
 
+| R54 | `engine/kauto/prep.py` 把 `storage.write_json(work / "meta.json", meta)` 放在 notebook-only / `meta["submittable"]` 分支**之前**：返回值里有 `submittable`，落盘的 `meta.json` 却没有这个键。下一进程从磁盘读 meta 时看不到「不可提交」，于是 notebook-only 的拦截只在打字的那一屏存在 | `engine/kauto/prep.py` | 写盘挪到两个分支之后并加说明注释；`engine/tests/test_notebook_only.py` 把「源码里出现 `submittable=False`」的静态断言改成「赋值位置 < 写盘位置」的顺序断言，并真跑一次 `prepare(...local_dir=fixtures/demo-comp, use_skill=False)` 读回 `meta.json` 比对。共 6 项 |
+
+### R54：返回值对，落盘少一个键
+
+`prepare()` 原先在算出 `meta` 之后立刻 `write_json`，再进入 notebook-only 分支写
+`meta["submittable"] = False/True`。调用方拿到的字典是完整的，磁盘上那份永远少这个键。
+这不是一次普通的字段遗漏：receipt / info / 外部脚本都是**另起一个进程读 meta.json**，
+它们看到的恰好是缺键的那一份 —— 而写它的人手里的返回值是对的，所以本地怎么测都看不见。
+
+原测试 `'meta["submittable"] = False' in inspect.getsource(prep.prepare)` 只查字符串出现过，
+对语句顺序一无所知，于是一直是绿的。改后的两条断言都要真红一次才算数：
+把 `storage.write_json` 挪回分支之前，`prepare 在写盘前标记不可提交` 与 `meta.json 与返回值一致`
+同时 FAIL（2 项未通过）；恢复后 6 项全 PASS。**顺序类缺陷必须用会看位置的断言，
+最好再有一次真的写文件、真的读回来。**
+
 Open objectives: (1) 面板重设计继续迭代（m03681/m03794）；(2) 全面审查代码并持续迭代（m03681）；(3) 只做本地提交、不推送 GitHub（m03794）。

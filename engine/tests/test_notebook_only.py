@@ -15,17 +15,22 @@ from kauto import cli, kapi
 
 results = []
 
-print("=== 1) prepare 阶段应标记 submittable=False ===")
+print("=== 1) prepare 必须在写盘之前把 submittable 放进 meta ===")
+#
+# 原来这条断言是 `'meta["submittable"] = False' in src` —— 只要文件里出现过
+# 那行字符串就算通过。可是那行排在 `storage.write_json(meta.json)` **之后**：
+# 返回值里有 submittable，落盘的那份没有。静态字符串断言对顺序一无所知，
+# 于是它一直是绿的。现在改成检查两个语句的**先后位置**。
 import inspect
 from kauto import prep
 src = inspect.getsource(prep.prepare)
-has_flag = 'meta["submittable"] = False' in src
-has_warn = "notebook_only" in src
+flag_at = src.find('meta["submittable"] = False')
+dump_at = src.find('storage.write_json(work / "meta.json", meta)')
+has_flag = flag_at != -1 and dump_at != -1 and flag_at < dump_at
 has_print = "只能提交 notebook" in src
-print(f"   设置 submittable=False: {has_flag}")
+print(f"   submittable 赋值在写盘之前: {has_flag} (flag@{flag_at} dump@{dump_at})")
 print(f"   有显式告警文案: {has_print}")
-print(f"   代码里出现 notebook_only: {has_warn}")
-results.append(("prepare 标记不可提交", has_flag))
+results.append(("prepare 在写盘前标记不可提交", has_flag))
 results.append(("prepare 有告警", has_print))
 
 print("\n=== 2) submit 必须拦住 notebook-only ===")
@@ -78,6 +83,21 @@ print(f"   返回码: {rc2}（2 表示 dry-run，未提交）")
 ok4 = rc2 == 2
 print(f"   → 未被误拦: {ok4}")
 results.append(("普通比赛不误拦", ok4))
+
+print("\n=== 5) 实测：prepare 落盘的 meta.json 里必须有 submittable ===")
+# 静态顺序断言能防回退，但它证明不了「写进去的东西真的在文件里」。
+# 这里真跑一次 prepare（本地夹具、不联网），再读回 meta.json。
+try:
+    meta_out = prep.prepare("nbo-write", local_dir=str(kapi.ROOT / "fixtures" / "demo-comp"),
+                            use_skill=False)
+    on_disk = json.loads((kapi.WORK_DIR / "nbo-write" / "meta.json").read_text(encoding="utf-8"))
+    got = ("submittable" in on_disk) and on_disk["submittable"] == meta_out.get("submittable")
+    print(f"   返回值 submittable={meta_out.get('submittable')} 落盘={on_disk.get('submittable', '<缺>')}")
+except Exception as e:
+    got = False
+    print(f"   跑不起来: {type(e).__name__}: {e}")
+results.append(("meta.json 与返回值一致", got))
+shutil.rmtree(kapi.WORK_DIR / "nbo-write", ignore_errors=True)
 
 # 清理
 shutil.rmtree(w, ignore_errors=True)

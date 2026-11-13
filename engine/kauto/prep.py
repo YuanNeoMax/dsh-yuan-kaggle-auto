@@ -538,8 +538,6 @@ def prepare(slug: str, valid_frac: float = 0.2, seed: int = 42, local_dir: str |
     meta["split_fingerprint"] = new_fp
     meta["stale_cleared"] = stale
 
-    storage.write_json(work / "meta.json", meta)
-
     # notebook-only 比赛：只能提交 notebook，不能提交 csv。
     #
     # 早期只是把 `notebook_only` 记进 meta，**没有任何拦截** ——
@@ -556,6 +554,15 @@ def prepare(slug: str, valid_frac: float = 0.2, seed: int = 42, local_dir: str |
         meta["warn"] = "notebook_only：csv submission 无法提交"
     else:
         meta["submittable"] = True
+
+    # 写盘必须放在 `submittable` 之后。
+    #
+    # 原来这一行在 notebook-only 分支**之前**，于是 meta.json 里从来没有
+    # `submittable` 键 —— 而返回值里有。任何从磁盘读 meta 的地方（receipt、
+    # info、外部脚本）看到的都是一个「没有说不可提交」的 meta，于是 notebook-only
+    # 的告警只在打字的那一屏存在，落盘就消失。
+    # 【坑】这类「返回值对、持久化少一个键」从调用方看不出来：它只在下一进程读盘时错。
+    storage.write_json(work / "meta.json", meta)
 
     return meta
 
