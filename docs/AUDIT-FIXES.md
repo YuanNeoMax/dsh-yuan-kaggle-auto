@@ -558,4 +558,31 @@ GREEN：`Job` 加 `totalPushed`，`push()` 在 splice 前 `job.totalPushed += 1`
 本轮 `README.md` / `docs/STATUS.md` 的 vitest 数字同步到 347 项（新增 4 条），
 修复数 58 → 59，引擎仍 89 项、29 个 TS 文件不变。
 
+| R60 | `src/jobs.ts` 头部承诺 finished job 有 auto-expiry，但 `get(id)` 不调 `reap()`；面板唯一轮询 `/job`（`bridge.jobs.get`），从不打开 `/jobs`（`list()`），于是过期 finished job 永远留在 `Map` 且继续返回 200 | `src/jobs.ts`、`tests/jobs.test.ts`、`tests/routes-behaviour.test.ts` | `get()` 先 `reap()` 再取；新增 board 级与 HTTP 级两项测试，钉住「无人调 list 也会回收」 |
+
+### R60：唯一轮询路径根本没触发自动回收
+
+`src/jobs.ts:1-9` 写明 "an auto-expiry so a forgotten job does not pin memory for the life of the process"，
+`LINGER_MS = 15 * 60 * 1000`，`reap()` 只在 `start()` 与 `list()` 里调用。
+`src/routes.ts` 的 `BASE + '/job'` 走 `bridge.jobs.get(id)`；`src/client/index.tsx` 的轮询只发 `/job?id=...&offset=...`，
+grep 全文件无 `/jobs` 引用 —— 也就是说生产里 `list()` 几乎不会因面板轮询被调用。
+结果：finished job 超过 15 分钟后，只要没开过任务列表，就既不从 `Map` 删除，`/job` 也继续 200 返回旧日志；
+「auto-expiry」对唯一活跃路径等于空话，内存随每次一键操作单调增长。
+
+TDD 红测（347 → 349 项）：① `tests/jobs.test.ts` 用 `createJobBoard(() => clock)` 造一个 finished 一个 running，
+把 clock 推过 16 分钟，**不调 `list()`** 直接 `get(expired.id)` 要 `undefined`、`get(running.id)` 仍是原对象；
+② `tests/routes-behaviour.test.ts` 用同一时钟注入 `makeBridge({ jobs: board })`，过期后请求 `/job` 要 404 + `ok:false`。
+红测逐字：`expected { id: 'job-16-b003de95', …(10) } to be undefined`、`expected 200 to be 404`、`2 failed | 37 passed (39)`。
+
+GREEN 最小实现：`get(id)` 里加 `reap()` 再 `return jobs.get(id)`，注释写明 `/job` 是面板唯一轮询路径、
+running job 永不被回收、finished 且过 linger 的必须删。相关 `39 passed (39)`、`tsc=0`。
+
+忠实变异：只把 `get()` 还原成旧的两行（删注释与 `reap()`，不留别的赋值）→ 两项红测精确复现
+`expected ... to be undefined` 与 `expected 200 to be 404`；字节级恢复 `byte-identical restored: true bytes=5358` 后
+`39 passed`、`tsc=0`。教训：**回收逻辑挂在哪个入口上，要看生产真正调的是哪个入口**；
+`start()` 和 `list()` 都调了 `reap()` 仍不够，漏掉 `get()` 就等于没实现。
+
+本轮 `README.md` / `docs/STATUS.md` 的 vitest 数字同步到 349 项（新增 2 条），
+修复数 59 → 60，引擎仍 89 项、29 个 TS 文件不变。
+
 Open objectives: (1) 面板重设计继续迭代（m03681/m03794）；(2) 全面审查代码并持续迭代（m03681）；(3) 只做本地提交、不推送 GitHub（m03794）。

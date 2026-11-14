@@ -436,6 +436,24 @@ describe('registerRoutes', () => {
     expect(parse(second)).toMatchObject({ ok: true, cancelled: false });
   })
 
+  it('job route stops answering for a finished job once its linger window has passed', async () => {
+    let clock = 0
+    const board = createJobBoard(() => clock)
+    const bridge = makeBridge({ jobs: board })
+    registerRoutes(register, bridge, HOST_STUB)
+    const job = board.start('probe')
+    job.push('old line')
+    job.finish(true)
+    clock += 16 * 60 * 1000
+    const res = makeRes()
+    await routes.get('/api/yuan-kaggle/job')!.handler(
+      makeReq({ method: 'GET', url: `/api/yuan-kaggle/job?id=${job.id}` }),
+      res as never,
+    )
+    expect(res.statusCode).toBe(404)
+    expect(parse(res)).toMatchObject({ ok: false })
+  })
+
   it('a handler that throws answers 5xx, not a success envelope', async () => {
     const bridge = makeBridge({
       status: async () => {

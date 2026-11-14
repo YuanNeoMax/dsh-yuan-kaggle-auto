@@ -100,6 +100,10 @@ export function createJobBoard(now: () => number = Date.now): JobBoard {
       return job
     },
     get(id) {
+      // /job is the only route the panel polls; running jobs are never reaped,
+      // but a finished one whose linger window has passed must not stay in the
+      // Map (nor keep answering 200) just because nobody opened /jobs.
+      reap()
       return jobs.get(id)
     },
     list() {

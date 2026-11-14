@@ -156,4 +156,20 @@ describe('job board', () => {
     job.push('late')
     expect(readJobSlice(job, 0).nextOffset).toBe(0)
   })
+
+  // R60: /job calls get(id), the panel never calls /jobs (list()). If get()
+  // does not reap, an expired finished job stays in the Map forever AND
+  // keeps answering 200 — the auto-expiry in this module's own header is a
+  // promise that the only live polling path never keeps.
+  it('reaps an expired finished job on the /job polling path without a list() call', () => {
+    let clock = 0
+    const board = createJobBoard(() => clock)
+    const expired = board.start('expired')
+    expired.push('tail')
+    expired.finish(true)
+    const running = board.start('running')
+    clock += 16 * 60 * 1000
+    expect(board.get(expired.id)).toBeUndefined()
+    expect(board.get(running.id)).toBe(running)
+  })
 })
