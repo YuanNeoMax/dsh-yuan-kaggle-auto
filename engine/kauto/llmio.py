@@ -100,7 +100,12 @@ def llm_call(prompt: str, model: str | None = None, timeout: int | None = None,
     """
     import os
 
-    cfg = llm.resolve(model)
+    # `llm.resolve` 的第一个位置参数是 explicit_base，不是 model。
+    # 旧写法 `llm.resolve(model)` 把模型名当请求地址：宿主 runner.ts 会写
+    # KAUTO_LLM_BASE / KAUTO_LLM_KEY，于是 `if base and key` 立刻命中，
+    # 请求被发到 "unit-test-model/chat/completions"（实测 ValueError），
+    # 而面板 / --model 指定的模型被悄悄丢掉。必须用关键字参数。
+    cfg = llm.resolve(explicit_model=model)
     # `llm.resolve()` 返回的可用性字段叫 **ok**，不是 ready。
     # 实测踩到：第 8 轮把这段搬进 llmio.py 时写成了 cfg.get("ready")，
     # 而那个键根本不存在 -> 永远 None -> `if not None` 恒真 ->

@@ -394,4 +394,56 @@ improved 分支里是否真有 `invalidate_blend` 的 `ast.Call`（注释/字符
 
 教训（承 R39/R53）：**「代码里有这个单词」不是断言**。AST 要查 `ast.Call` 节点，
 列表要查 `ast.List` 的常量元素；字符串包含检查会被注释、docstring 和变量名骗过去。
+| R56 | `llmio.llm_call(prompt, model=...)` 把模型名传给 `llm.resolve()` 的**第一个位置参数** `explicit_base`：面板 / `--model` 指定的模型被悄悄丢掉，请求地址变成模型名本身；`llm.resolve(prefer="external")` 又在 `prefer=="external"` 跳过网关探测后无条件读未绑定的 `gw`，直接抛 `UnboundLocalError` | `engine/kauto/llmio.py:103`、`engine/kauto/llm.py:309/335` | `llm.resolve(model)` 改成 `llm.resolve(explicit_model=model)`；`gw` 初始化为 `None`，失败原因分支先判 `gw is not None`，external 单独给不谎称「网关未监听」的原因。新增 `engine/tests/test_llm_call_model.py`（8 项：mock SSE 真发一次请求体、位置参数 AST、external 不崩），注册进 `run_all_tests.py` |
+
+### R56：模型名被当成了请求地址，external 从来没跑到底
+
+`llm.resolve` 的签名是 `resolve(explicit_base, explicit_key, explicit_model, prefer)`，
+而 `llmio.py:103` 写的是 `cfg = llm.resolve(model)`。宿主 `src/runner.ts:110-112`
+会把 `KAUTO_LLM_BASE` / `KAUTO_LLM_KEY` / `KAUTO_LLM_MODEL` 一起写进引擎环境，
+所以 `if base and key` 是**主路径**：模型名被当成 base 后立刻命中早返回分支，
+`urllib.request.Request` 在发请求之前就抛
+`ValueError: unknown url type: 'unit-test-model/chat/completions'`。
+逐字探测：
+
+    A) resolve(explicit_model="unit-test-model") -> base=http://127.0.0.1:9/v1, model=unit-test-model
+    B) resolve("unit-test-model")               -> base=unit-test-model,          model=trae/deepseek-v4.1-flash
+    C) resolve(prefer="external")               -> CRASH UnboundLocalError
+        cannot access local variable 'gw' where it is not associated with a value
+
+现有三条契约测试 `test_llm_contract.py` / `test_field_contracts.py` /
+`test_llm_provider.py` 用 `llm.resolve = lambda model=None: ...` 替身，
+恰好把位置参数错位盖住了：替身只有一个形参，传什么名字都不报错。
+它们只守 `ok` 字段名和 provider 固定语义，`test_llm_provider.py` 也只调
+`_provider_channel(name, None)`，从不进 `resolve(prefer="external")` 的尾部分支。
+
+修后四种优先级实测：`A override: arg-model`（显式 model 胜 env）、
+`B env fallback: env-model`、`C pinned trae: trae-via-gateway arg-model`、
+`D external: True dsh-credentials:DEEPSEEK_API_KEY deepseek-chat`。
+
+红测（8 项）在第一版还被 `Request` 构造处的 `ValueError` 直接中断，
+改成收住 `call_error` 才拿到结构化输出：`call_error = ValueError: unknown url type:
+ 'unit-test-model/chat/completions'`、`url = None`、`body.model = None`、
+`resolve 位置参数调用行: [103]`、`8 项未通过`、`EXIT=1`。
+把三处修复同时撤回的组合变异让同样 8 条全红（位置参数行变成 `[108]`）；
+精确恢复后 `url = http://127.0.0.1:9/v1/chat/completions`、
+`body.model = unit-test-model`、`external ok = False crashed = False`、
+`全部通过`、`EXIT=0`。
+
+教训（承 R53/R55）：**替身会把参数顺序错误一起吞掉**。
+一个 `lambda model=None` 让错误调用和正确调用返回同样形状的值，
+于是「字段名契约」绿着，真实请求却发去了一个不存在的 host。
+验证参数顺序必须真的构造一次请求体、读回 `url` 与 `body.model`，
+再用 AST 钉住调用点不得有位置参数。
+
+引擎全量回归第一次跑出 `失败 2 项：['test_llm_contract.py', 'test_field_contracts.py']`：
+两个旧测试把替身写成 `llm.resolve = lambda model=None: ...`，只接受一个名为 `model` 的参数；
+修复后的 `llmio` 用 `explicit_model=model` 关键字调用，替身立刻 `TypeError`。
+这不是生产缺陷，而是**替身把旧的错误调用形态固化成了签名**（承上面的教训）。
+两处都改成 `lambda *a, **k: ...`，让它们继续只守 `ok` 字段名契约；参数顺序由 R56 的行为测试与 AST 断言负责。
+三个测试单独复跑全部 PASS 后才重跑全量。
+
+本轮之后 `README.md` / `docs/STATUS.md` 的引擎项数同步到 88 项
+（新增 1 个注册测试），`tests/readme-claims.test.ts` 与
+`engine/tests/test_readme_sync.py` 继续把数字钉在注册数上。
 Open objectives: (1) 面板重设计继续迭代（m03681/m03794）；(2) 全面审查代码并持续迭代（m03681）；(3) 只做本地提交、不推送 GitHub（m03794）。

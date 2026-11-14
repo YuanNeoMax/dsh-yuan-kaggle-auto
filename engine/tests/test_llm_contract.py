@@ -47,7 +47,7 @@ print("\n=== 3) 用一个必然失败的分支验证错误信息可读 ===")
 # 构造：resolve 返回不可用，看抛出的信息是否带 source/base
 fake_bad = {"ok": False, "reason": "网关未监听", "source": "test", "base": "http://x", "hint": ""}
 orig_resolve = llm.resolve
-llm.resolve = lambda model=None: fake_bad
+llm.resolve = lambda *a, **k: fake_bad  # 只守 ok 字段契约，别把参数顺序写死进替身
 try:
     try:
         llmio.llm_call("x", retries=0, timeout=5)

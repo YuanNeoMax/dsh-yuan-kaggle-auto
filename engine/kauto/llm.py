@@ -306,6 +306,7 @@ def resolve(explicit_base: str | None = None, explicit_key: str | None = None,
             if "未知 provider" not in str(pinned.get("reason", "")):
                 return pinned
 
+    gw = None
     if prefer != "external":
         gw = gateway_available()
         if gw["listening"] and gw["has_key"]:
@@ -332,8 +333,13 @@ def resolve(explicit_base: str | None = None, explicit_key: str | None = None,
                 "source": "local-ollama", "hint": ""}
 
     reason = ""
-    if not gw["listening"]:
+    if gw is not None and not gw["listening"]:
         reason = (f"DSH 渠道包网关（{gw['base']}）未监听：DSH 需要处于运行状态。")
+    elif prefer == "external":
+        # external 是用户主动跳过宿主本地通道；此时 gw 从未探测，
+        # 既不能引用它（旧代码在这里抛 UnboundLocalError），
+        # 也不能把"网关未监听"当成失败原因 —— 那是选择的结果，不是故障。
+        reason = "已按 external 偏好跳过宿主本地通道，且未找到可用的外部 provider / ollama。"
     return {
         "ok": False, "base": "", "key": "", "model": model or PREFERRED_MODEL,
         "source": "", "hint":

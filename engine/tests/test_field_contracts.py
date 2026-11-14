@@ -67,7 +67,7 @@ results.append(("creds 保留 ready", back_compat))
 print("\n=== 4) 关键：不可用时的错误信息必须带原因 ===")
 # 用替身验证错误信息结构
 orig = llm.resolve
-llm.resolve = lambda model=None: {"ok": False, "reason": "模拟原因", "source": "s", "base": "b", "hint": ""}
+llm.resolve = lambda *a, **k: {"ok": False, "reason": "模拟原因", "source": "s", "base": "b", "hint": ""}  # 替身不该固化参数顺序
 try:
     from kauto import llmio
     try:
