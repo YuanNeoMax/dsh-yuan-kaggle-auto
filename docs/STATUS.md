@@ -1,6 +1,6 @@
 # 项目现状快照
 
-> 最后更新：2026-11-14（审计 17 条 + 六轮自审 54 条修复完成）。
+> 最后更新：2026-11-14（审计 17 条 + 六轮自审 55 条修复完成）。
 > 这份文件的用途：**新会话接手时，5 分钟读完知道现在在哪、下一步做什么**。
 > 与 `ARCH.md` 的分工：ARCH 讲"结构长什么样"，这里讲"现在什么状态"。
 
@@ -11,7 +11,7 @@
 | 项 | 修复前 | 修复后 |
 |---|---|---|
 | TypeScript 测试 | 231 项 | **340 项**（29 文件全通过） |
-| 构建产物 | `lib/index.js` 87 kB / `lib/client.js` 28 kB | 114.64 kB / 53.86 kB，另加 17 个 `.d.ts` |
+| 构建产物 | `lib/index.js` 87 kB / `lib/client.js` 28 kB | 114.85 kB / 55.66 kB，另加 17 个 `.d.ts` |
 | npm 包内容 | 417 文件 / tarball 1.05 MB（含运行产物） | **152 文件 / 531 kB**，`engine/work/` 零条目 |
 | 面板路由守卫 | 只验 cookie 名前缀 | HMAC 验签 + 过期 + Origin/Host |
 | 新增文件 | — | `src/auth.ts`、`src/slug.ts`、`tsconfig.types.json`、`engine/kauto/quarantine.py`、`engine/tests/test_candidate_env.py`、`engine/tests/test_quarantine.py`、`engine/tests/test_archive_node_path.py`、`tests/slug.test.ts`、`tests/panel-contract.test.ts`、`docs/AUDIT-FIXES.md` |
@@ -32,15 +32,15 @@
 | 项 | 值 |
 |---|---|
 | 版本 | **0.3.0** |
-| 提交 | 33（前 29 个已推送；4 个审计修复提交只在本地） |
+| 提交 | 本地领先 `origin/main`（审计与自审修复均未 push；不写死数字，逐条看 `git log --oneline`） |
 | tag | `v0.2.0`、`v0.3.0` |
 | 仓库 | https://github.com/YuanNeoMax/dsh-yuan-kaggle-auto |
 | TypeScript 测试 | **340 项**通过（29 文件） |
-| 引擎 Python 测试 | **86 项**全绿（82 PASS + 4 SKIP） |
+| 引擎 Python 测试 | **87 项**全绿（83 PASS + 4 SKIP） |
 | 引擎模块 | 24 个 |
 | CLI 子命令 | 21 个 |
 | `kaggle_*` 工具 | 26 个 |
-| 构建产物 | `lib/index.js` 114.64 kB / `lib/client.js` 53.86 kB，加 17 个 `.d.ts` |
+| 构建产物 | `lib/index.js` 114.85 kB / `lib/client.js` 55.66 kB，加 17 个 `.d.ts` |
 
 四项验证命令（提交前必跑）：
 
@@ -65,11 +65,11 @@ src/            宿主层（TS）—— 只做装配，不含 Kaggle 语义
   client/         设置面板（React，无 emoji，图标手绘）
 engine/         引擎层（Py）—— 唯一业务逻辑所在
   kauto/          24 个模块
-  tests/          92 个测试脚本（86 项注册进 run_all_tests，其余是布局守卫与手动脚本）
+  tests/          93 个测试脚本（87 项注册进 run_all_tests，其余是布局守卫与手动脚本）
   fixtures/       合成夹具（可入库）
   work/ data/     运行产物（不入库）
 docs/ARCH.md    架构与维护指南（结构、坑、改动清单）
-tests/          TS 测试（24 个文件）
+tests/          TS 测试（29 个文件）
 ```
 
 ## 已完成的能力（相对 0.1.0 的增量）

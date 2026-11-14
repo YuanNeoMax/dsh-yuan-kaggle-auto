@@ -639,6 +639,8 @@ def iterate(slug: str, rounds: int = 6, model: str | None = None,
                     # 重跑 baseline 后 write-sub 仍复用旧预测，提交 sha256 一模一样）。
                     _stamp_features_fingerprint(work, "best_test_pred.npy")
                     storage.write_text(work / "best_node.txt", node.id)
+                    # 新最优会换掉 best_*，旧融合结论随即失效（R55）。
+                    entry["blend_invalidated"] = archive.invalidate_blend(work)
                 else:
                     stall += 1         # 无提升 → 累加，到阈值就换族
             else:

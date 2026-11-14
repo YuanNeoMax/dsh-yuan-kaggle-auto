@@ -500,6 +500,7 @@ def prepare(slug: str, valid_frac: float = 0.2, seed: int = 42, local_dir: str |
             "baseline.json", "baseline_oof.npy",
             "best_fe.py", "best_valid_pred.npy", "best_test_pred.npy", "best_node.txt",
             "blend.json", "blend_test_pred.npy",
+            "blend_test_pred.npy.meta.json",
             "iterate.json", "journal.json",
             "submission.csv", "submission_provenance.json",
         ]

@@ -34,6 +34,38 @@ def archive_dir(work: Path) -> Path:
     return Path(work) / "archive"
 
 
+def invalidate_blend(work: Path) -> list[str]:
+    """`best_*` 换了节点之后，让上一次的融合决定失效。
+
+    ## 为什么不能只靠 blend 自己清
+
+    `blend.blend()` 在验收门拒绝时会删旧 `blend.json` / `blend_test_pred.npy`
+    （见 blend.py 的 `stale_cleared`）。但**成功过一次**的融合会一直留在 work 里，
+    而 `submission_from_best` 只要看到 `blend.json.ok=true` 就优先用融合预测。
+
+    于是这条链路是静默错的：blend 成功 → `restore` 到另一个节点 → 按提示跑
+    `write-sub` → 交出去的仍是旧融合，用户以为回退到了单模。更糟的是
+    provenance 只读 `best_node.txt`，把 `node_id` 记成新节点，
+    提交守卫的 best_node 一致性检查因此放行，全链路没有任何异常。
+
+    融合结论隶属于「当时那组 best_* / 候选池」，换掉 best_* 就必须让它失效。
+    这里连 sidecar 一起删，避免残留的 `.meta.json` 让下一份预测看起来被盖过戳。
+    返回被删掉的文件名，调用方可以写进结果与日志。
+    """
+    work = Path(work)
+    removed: list[str] = []
+    for name in ("blend.json", "blend_test_pred.npy",
+                 "blend_test_pred.npy.meta.json"):
+        f = work / name
+        try:
+            if f.exists():
+                f.unlink()
+                removed.append(name)
+        except OSError:
+            pass
+    return removed
+
+
 def archive_node(work: Path, node_id: str, *, code: str | None = None,
                  gen_dir: Path | None = None, meta: dict | None = None) -> dict:
     """把某个节点的产物复制进 archive/<node_id>/。已存在则跳过（只增不删）。
@@ -130,6 +162,10 @@ def restore_node(work: Path, node_id: str) -> dict:
     except Exception:
         pass
     storage.write_text(work / "best_node.txt", node_id)
+    # best_* 换了节点，上一次融合的权重与预测不再属于这个方案。
+    # 不清掉的话 write-sub 仍会按旧 blend.json 交融合结果（R55）。
+    cleared = invalidate_blend(work)
     return {"ok": True, "restored": node_id,
             "from": str(src), "written": ["best_fe.py", "best_valid_pred.npy",
-                                          "best_test_pred.npy", "best_node.txt"]}
+                                          "best_test_pred.npy", "best_node.txt"],
+            "blend_invalidated": cleared}

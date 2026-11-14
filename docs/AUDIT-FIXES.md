@@ -360,4 +360,38 @@ CSS 里的 `animation: ykg-pulse` 一直在跑，屏幕上没有任何东西在�
 同时 FAIL（2 项未通过）；恢复后 6 项全 PASS。**顺序类缺陷必须用会看位置的断言，
 最好再有一次真的写文件、真的读回来。**
 
+
+| R55 | 成功过一次的 blend 产物在 `restore` 之后仍被 `write-sub` 优先复用：用户回退到单模 B，交出去的却是旧融合；而 provenance 只读 `best_node.txt` 把 `node_id` 记成 B，提交守卫的 best_node 一致性检查因此放行，全链路无异常 | `engine/kauto/archive.py`、`engine/kauto/iter.py`、`engine/kauto/prep.py` | 新增 `archive.invalidate_blend(work)` 删除 `blend.json` / `blend_test_pred.npy` / `blend_test_pred.npy.meta.json`；`restore_node` 与 `iterate` 的 improved 分支换掉 `best_*` 后调用它；`prep` 的切分变更清旧列表补上 sidecar。新增 `engine/tests/test_blend_invalidation.py`（6 项，行为 + AST），注册进 `run_all_tests.py` |
+
+### R55：回退之后，上一次融合的决定必须失效
+
+`submission_from_best` 按 `blend.json.ok` 选来源，而 `blend.blend()` 只有在**验收门拒绝**时
+才清旧产物（`blend.py` 的 `stale_cleared`）。成功过一次的融合会一直留在 work 里。
+于是这条链路是静默错的：
+
+    blend 成功 → restore 到另一个节点 → 按提示跑 write-sub → 仍提交旧融合
+
+探测输出逐字：`restore ok = True | best_node now = 179e16594116`、
+`prediction_source = blend`、`provenance.node_id = 179e16594116`、`blend.json 仍在 = True`。
+更糟的是 `_pre_submit_gate` 只比对 `best_node.txt` 与 provenance 的 `node_id`；
+两者都是新节点 B，所以旧融合能通过一致性检查。**「回退」成了纯仪式，而且台账说谎。**
+
+融合结论隶属于「当时那组 best_* / 候选池」，不是全局开关。换掉 `best_*` 的三个地方
+（restore、iterate improved、切分变更后的派生清理）必须删同一组三件文件；
+只删 `blend.json` 会把 `blend_test_pred.npy.meta.json` 留下来，
+下一次重算融合时看起来像已经盖过特征指纹。
+
+红测用 `tempfile` 复制 `work/demo-comp` 夹具、造 `ok=true` 的旧融合、真调
+`arc.restore_node` 与 `kiter.submission_from_best`；另用 AST 查 `iterate` 的
+improved 分支里是否真有 `invalidate_blend` 的 `ast.Call`（注释/字符串不算），
+以及 `prep.derived` 的 `ast.List` 常量是否含三件文件。
+组合变异（把四处修复同时撤回）让 6 条断言里 5 条 FAIL：`5 项未通过`；
+恢复后 `全部通过`。这是「测试确实能红」的证据，不是只跑一遍绿色输出。
+
+本轮之后 `README.md` / `docs/STATUS.md` 的引擎项数同步到 87 项
+（新增 1 个注册测试），`tests/readme-claims.test.ts` 与
+`engine/tests/test_readme_sync.py` 会继续把这个数字钉在 `run_all_tests.py` 的注册数上。
+
+教训（承 R39/R53）：**「代码里有这个单词」不是断言**。AST 要查 `ast.Call` 节点，
+列表要查 `ast.List` 的常量元素；字符串包含检查会被注释、docstring 和变量名骗过去。
 Open objectives: (1) 面板重设计继续迭代（m03681/m03794）；(2) 全面审查代码并持续迭代（m03681）；(3) 只做本地提交、不推送 GitHub（m03794）。
