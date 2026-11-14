@@ -369,6 +369,49 @@ describe('panel: a poll that gave up says so', () => {
   })
 })
 
+describe('panel: the failure message can be reached from the keyboard', () => {
+  // design_review (uiuxskill, Focusable Error Summary, High): "Place it at the
+  // top of the form; move focus to its heading or container after failed
+  // submit". The alert already sits beside the cards that caused it, but a
+  // plain <div role="alert"> is announced once and then unreachable: a keyboard
+  // reader cannot tab to the sentence, read it at their own pace, or discover
+  // where it went. role="alert" is an announcement, not a focus target.
+  it('gives the one alert a tab stop and an accessible name', () => {
+    const at = panel.indexOf('<div role="alert"')
+    expect(at).toBeGreaterThan(-1)
+    const tag = panel.slice(at, panel.indexOf('>', at) + 1)
+    expect(tag).toContain('tabIndex={0}')
+    expect(tag).toContain('aria-label=')
+    expect(tag).toContain('ref=')
+    expect(tag).toContain('focus-visible:ring-2')
+  })
+
+  it('moves focus to the alert when a new error appears', () => {
+    // Anchored on the effect, not on any occurrence of the word "focus":
+    // the stylesheet has focus-visible rules and the log effect has its own.
+    expect(panel).toContain('errorRef.current?.focus()')
+    const effect = panel.match(/React\.useEffect\(\(\) => \{[\s\S]*?errorRef\.current\?\.focus\(\)[\s\S]*?\}, \[error\]\)/)
+    expect(effect, 'no effect focuses the alert keyed on error').not.toBeNull()
+    expect(effect?.[0]).toContain("if (error === '') return")
+  })
+})
+
+describe('panel: the first screen does not wait for one request before starting the next', () => {
+  // design_review (Defer Await / Parallel Fetching): load() and
+  // refreshStatus() are independent. Awaiting one before the other doubles
+  // the first-paint latency and, worse, a rejected describe() would skip the
+  // status probe entirely — the header would spin with no explanation.
+  it('starts both fetches in the same effect without a sequential await', () => {
+    const effect = panel.match(/React\.useEffect\(\(\) => \{[\s\S]*?\}, \[load, refreshStatus\]\)/)
+    expect(effect, 'mount effect missing').not.toBeNull()
+    const body = effect?.[0] ?? ''
+    expect(body).toContain('void load()')
+    expect(body).toContain('void refreshStatus()')
+    expect(body).not.toMatch(/await load\(\)/)
+    expect(body).not.toMatch(/await refreshStatus\(\)/)
+  })
+})
+
 describe('panel: a host RPC that rejects is reported, not swallowed', () => {
   // describe() / mutate() 是宿主 RPC：失败时可能 reject 而不是回 {ok:false}。
   // 一个没有 catch 的 await 会变成未处理的 rejection —— 面板停在默认值上，

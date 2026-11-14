@@ -335,6 +335,8 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
    */
   const mountedRef = React.useRef(true)
   const logRef = React.useRef<HTMLPreElement | null>(null)
+  /** The failure banner itself, so a keyboard reader can tab to the reason. */
+  const errorRef = React.useRef<HTMLDivElement | null>(null)
   const noticeTimer = React.useRef<number | undefined>(undefined)
 
   const flash = React.useCallback((text: string) => {
@@ -350,6 +352,14 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
       if (noticeTimer.current !== undefined) window.clearTimeout(noticeTimer.current)
     }
   }, [])
+
+  React.useEffect(() => {
+    // role="alert" announces the sentence once. A keyboard reader who missed
+    // that announcement had no way back to it: the banner was not a tab stop.
+    // Move focus only when a NEW error appears; clearing one must not steal it.
+    if (error === '') return
+    errorRef.current?.focus()
+  }, [error])
 
   const load = React.useCallback(async () => {
     // describe() 走的是宿主 RPC，网络/序列化失败时是 reject 而不是 {ok:false}。
@@ -668,7 +678,12 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
             这里只保留这一处 role="alert" —— 同样的话两处渲染会被读屏念两遍。
           */}
           {error !== '' && (
-            <div role="alert" className="mt-3 flex items-start gap-2 rounded-md border border-line-2 px-2.5 py-2">
+            <div role="alert"
+              tabIndex={0}
+              aria-label="操作失败原因"
+              ref={errorRef}
+              className="mt-3 flex items-start gap-2 rounded-md border border-line-2 px-2.5 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
               <span className="shrink-0 mt-0.5 text-danger" data-ykg-glyph="warn" aria-hidden="true" />
               <span className="text-danger text-sm break-words min-w-0">{error}</span>
             </div>

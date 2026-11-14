@@ -489,4 +489,37 @@ GREEN 后 11 项全过。忠实变异（两处 `for c in ...` 同时退回 `[:1]
 本轮之后 `README.md` / `docs/STATUS.md` 的引擎项数同步到 89 项
 （新增 1 个注册测试），`tests/readme-claims.test.ts` 与
 `engine/tests/test_readme_sync.py` 继续把数字钉在注册数上。
+
+| R58 | 面板失败提示只有一个 `role="alert"` 的普通 `<div>`：读屏播报一次之后，键盘用户没有 tab stop 可回到那句话；首屏 `load()` / `refreshStatus()` 虽已并行，但没有任何契约钉住，改回顺序 `await` 会让一次 RPC reject 连带吞掉状态探测 | `src/client/index.tsx`、`tests/panel-contract.test.ts` | `errorRef` + `tabIndex={0}` + `aria-label` + focus ring；`useEffect` 以 `error` 为键只在**新错误出现**时 `focus()`；契约测试同时钉住并行取数 |
+
+### R58：播报了一次，不等于键盘能找到它
+
+`design_review`（uiuxskill，platform=web）给出 High `Focusable Error Summary`：
+"Place it at the top of the form; move focus to its heading or container after failed submit"，
+以及 Critical `Defer Await` / High `Error Messages`。面板原来已有唯一一处 `role="alert"`、
+`aria-live`、并行取数、`prefers-reduced-motion`，但 `role="alert"` 只是播报，不是焦点目标。
+
+TDD 红测（`tests/panel-contract.test.ts` 新增 3 项，43 → 46）：
+`npx vitest run tests/panel-contract.test.ts` 报 `2 failed | 44 passed (46)` ——
+「gives the one alert a tab stop and an accessible name」与
+「moves focus to the alert when a new error appears」两条红；并行取数契约直接绿（现状已对）。
+
+GREEN 最小实现：
+1. `src/client/index.tsx` 声明 `const errorRef = React.useRef<HTMLDivElement | null>(null)`；
+2. 新增 `React.useEffect(() => { if (error === '') return; errorRef.current?.focus() }, [error])` ——
+   只在**新错误出现**时转移焦点，清空错误不抢焦点；
+3. 唯一 alert 加 `tabIndex={0}`、`aria-label="操作失败原因"`、`ref={errorRef}`、
+   `focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`。
+
+忠实变异（两种，各自单独跑）：撤回 1/2/3 三处 → `2 failed | 44 passed`；
+把首屏改成 `void (async () => { await load(); await refreshStatus() })()` → `1 failed | 45 passed`。
+精确恢复后 `46 passed (46)`，`npx tsc -p tsconfig.json --noEmit` clean，字节比对 `true`。
+
+设计判断：`error` 依赖数组而非「每次渲染都 focus」——否则用户正在输入 slug 时任何无关重渲染
+都会把焦点抢回错误条。错误条保留在触发它的动作卡片旁边（既有契约「one alert」不变），
+焦点转移是给键盘/读屏用户的第二条到达路径，不是把提示搬去表单顶部。
+
+本轮之后 `README.md` / `docs/STATUS.md` 的 vitest 数字同步到 343 项（新增 3 条契约断言），
+引擎仍 89 项、29 个 TS 文件不变；`tests/readme-claims.test.ts` 继续校验数字存在。
+
 Open objectives: (1) 面板重设计继续迭代（m03681/m03794）；(2) 全面审查代码并持续迭代（m03681）；(3) 只做本地提交、不推送 GitHub（m03794）。
