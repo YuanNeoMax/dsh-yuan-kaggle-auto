@@ -81,43 +81,65 @@ def check(out: pd.DataFrame, sample: pd.DataFrame | None, id_col: str,
     if sample is not None:
         id_names.add(sample.columns[0])
     val_cols = [c for c in out.columns if c not in id_names]
+    prediction_columns_checked = len(val_cols)
     if not val_cols:
         problems.append("没有预测列")
+        n_unique, is_numeric_col = 0, False
     else:
-        col = out[val_cols[0]]
-        v = pd.to_numeric(col, errors="coerce")
-
-        # 多分类比赛提交通常是**字符串标签**（"high" / "mid" / "low"），
-        # 不是数值。早期实现假定预测列一定是数字，于是多分类 write-sub
-        # 在自检这一步就崩了（实测：pd.to_numeric 全 NaN → 判为"无法转为数值"）。
+        # 逐列体检，不能只看 val_cols[0]。
         #
-        # 判据改成：只要该列是**非空且取值数合理**的类别/数值，就视为合法。
-        # 数值列仍额外检查量级与取值数。
-        if v.notna().sum() == 0:
-            # 不是数值 → 按类别标签校验
-            s = col.astype(str)
-            nunique_lbl = int(s.nunique(dropna=True))
-            n_rows_lbl = len(s)
-            if col.isna().any():
-                problems.append("预测列存在空值")
-            elif nunique_lbl < 1:
-                problems.append("预测列没有有效取值")
-            elif n_rows_lbl >= 10 and nunique_lbl >= n_rows_lbl * 0.95:
-                # 几乎每行一个不同值 —— 交上去的多半是 id / 自由文本，不是类别标签。
-                # 阈值不能用绝对值（早期写成 >10000，20 行的误交样本直接放过了，实测踩到）。
-                # 用"唯一值占比 > 95% 且总数 > 50"：小样本不误判，大样本能抓住。
-                problems.append(
-                    f"预测列有 {nunique_lbl} 种取值、共 {n_rows_lbl} 行（几乎每行都不同），"
-                    "看起来不是类别标签（可能误交了 id 或原始文本）")
-            n_unique = nunique_lbl
-            is_numeric_col = False
-        else:
-            if v.nunique(dropna=True) < min_classes:
-                problems.append(f"预测列只有 {v.nunique(dropna=True)} 个不同取值（模型可能没训练起来）")
-            elif float(np.nanmax(np.abs(v.to_numpy(dtype=float)))) > 1e12:
-                problems.append("预测列出现异常大值")
-            n_unique = int(v.nunique(dropna=True))
+        # 实测缺陷：多列输出型提交（概率矩阵 / one-hot）首列之后有 N 个预测列，
+        # 旧实现只取第一列做量级 / 取值数 / 标签检查，第二列起放 1e15、常数、
+        # 自由文本甚至拼进来的字符串都能通过，校验器报"全绿"，一次废提交照样
+        # 烧掉当日配额（D:/mumu/_probe_r57.py 实测 4 个 PASS）。
+        #
+        # 边界：多分类概率矩阵里某一类概率恒为 0 是合法的，所以 min_classes
+        # 判据不能逐列照搬（那样会误杀合法矩阵），要看整块预测矩阵的取值数。
+        numeric_parts: list[np.ndarray] = []
+        label_only = True
+        label_unique = 0
+        for c in val_cols:
+            col = out[c]
+            v = pd.to_numeric(col, errors="coerce")
+            n_bad = int(v.isna().sum())
+            if n_bad == 0:
+                label_only = False
+                arr = v.to_numpy(dtype=float)
+                numeric_parts.append(arr)
+                if arr.size and float(np.nanmax(np.abs(arr))) > 1e12:
+                    problems.append(f"预测列 {c} 出现异常大值")
+            elif n_bad == len(col):
+                # 完全非数值 → 类别标签列（多分类提交的是 "high"/"mid"/"low"）。
+                s = col.astype(str)
+                nunique_lbl = int(s.nunique(dropna=True))
+                n_rows_lbl = len(s)
+                if col.isna().any():
+                    problems.append(f"预测列 {c} 存在空值")
+                elif nunique_lbl < 1:
+                    problems.append(f"预测列 {c} 没有有效取值")
+                elif n_rows_lbl >= 10 and nunique_lbl >= n_rows_lbl * 0.95:
+                    # 几乎每行一个不同值 —— 多半是误交了 id / 自由文本，不是类别标签。
+                    problems.append(
+                        f"预测列 {c} 有 {nunique_lbl} 种取值、共 {n_rows_lbl} 行（几乎每行都不同），"
+                        "看起来不是类别标签（可能误交了 id 或原始文本）")
+                label_unique = max(label_unique, nunique_lbl)
+            else:
+                # 一半能转数值、一半转不了：几乎肯定是拼错列或混入了原始文本。
+                label_only = False
+                problems.append(f"预测列 {c} 混有非数值内容（{n_bad} 格无法转为数值）")
+
+        if numeric_parts:
+            merged = np.concatenate([a[np.isfinite(a)] for a in numeric_parts])
+            n_unique = int(pd.Series(merged).nunique()) if merged.size else 0
+            if n_unique < min_classes:
+                problems.append(f"预测列只有 {n_unique} 个不同取值（模型可能没训练起来）")
             is_numeric_col = True
+        elif label_only:
+            # 整块都是字符串标签：走 label 语义，单列行为与从前一致。
+            n_unique, is_numeric_col = label_unique, False
+        else:
+            # 只剩混合列，problems 已经记下原因，这里只保证变量有值。
+            n_unique, is_numeric_col = label_unique, True
 
     if problems:
         raise SubmissionInvalid("submission 自检失败：" + "；".join(problems))
@@ -152,8 +174,11 @@ def check(out: pd.DataFrame, sample: pd.DataFrame | None, id_col: str,
             val_cols_present = [c for c in out.columns if c not in
                                 {id_col, sample.columns[0] if sample is not None else id_col}]
             if val_cols_present:
-                v = pd.to_numeric(out[val_cols_present[0]], errors="coerce")
-                arr = v.to_numpy(dtype=float)
+                # 官方 range 同样覆盖**全部**预测列：只查第一列时，
+                # 多列概率矩阵第二列写 5.0 也能"通过"约束（实测漏检）。
+                pieces = [pd.to_numeric(out[c], errors="coerce").to_numpy(dtype=float)
+                          for c in val_cols_present]
+                arr = np.concatenate(pieces) if pieces else np.array([])
                 finite = arr[np.isfinite(arr)]
                 # 浮点容差：clip 过的概率列偶尔落在 1.0000000000000002，
                 # 那是 float32 转 float64 的表示误差，不是违规值。真要违规的
@@ -173,4 +198,5 @@ def check(out: pd.DataFrame, sample: pd.DataFrame | None, id_col: str,
     return {"rows": int(len(out)), "columns": [str(c) for c in out.columns],
             "n_unique_values": int(n_unique),
             "prediction_kind": "numeric" if is_numeric_col else "label",
+            "prediction_columns_checked": prediction_columns_checked,
             "official_rules_applied": applied}

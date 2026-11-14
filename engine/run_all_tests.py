@@ -135,6 +135,7 @@ PROBE = [
     "test_group_share.py",
     "test_blend_invalidation.py",
     "test_llm_call_model.py",
+    "test_multicol_subcheck.py",
 ]
 
 # 只把这些当作真失败信号。

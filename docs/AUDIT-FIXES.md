@@ -446,4 +446,47 @@ improved 分支里是否真有 `invalidate_blend` 的 `ast.Call`（注释/字符
 本轮之后 `README.md` / `docs/STATUS.md` 的引擎项数同步到 88 项
 （新增 1 个注册测试），`tests/readme-claims.test.ts` 与
 `engine/tests/test_readme_sync.py` 继续把数字钉在注册数上。
+| R57 | 多列输出型提交（概率矩阵 / one-hot）的 `subcheck.check` 只看 `val_cols[0]` 与官方 range 的 `val_cols_present[0]`：第二列起放 `1e15`、常数、自由文本、超范围的 `5.0` 全部"全绿"通过，白烧当日配额 | `engine/kauto/subcheck.py:87`、`:152-155` | 第一层改逐列体检（量级 / 标签语义 / 混合非数值），`min_classes` 用整块预测矩阵取值数判以免误杀「某类概率恒为 0」；官方 range 拼接全部预测列；返回值加 `prediction_columns_checked`。新增 `engine/tests/test_multicol_subcheck.py`（11 项含 4 条单列回归），注册进 `run_all_tests.py` |
+
+### R57：多列提交的第二列起，等于没有自检
+
+`subcheck` 是提交前最后一道闸，却在两处都只挑第一预测列：
+第一层 `col = out[val_cols[0]]` 与官方 `range` 的 `val_cols_present[0]`。
+多分类概率矩阵 / one-hot 的 `sample_submission` 首列之后有 N 个预测列，
+于是 N-1 列完全没查。探针 `D:/mumu/_probe_r57.py`（引擎 venv 实测逐字）：
+
+    A second-col huge 1e15: PASS(no raise) kind=numeric n_unique=24
+    B first-col huge 1e15 (control): RAISE submission 自检失败
+    C second-col constant 0: PASS(no raise)
+    D second-col unique text: PASS(no raise)
+    E official range, second-col 5.0: PASS(no raise)  applied={'range': [0.0, 1.0]}
+    F official range, first-col 5.0 (control): RAISE
+
+第一列相同的值被拦（B/F 控制组），第二列起全部放行 —— 缺陷成立，不是误报。
+后果与 R54 同源：**校验器报全绿，交出去才被 Kaggle 打回，配额已经没了**。
+
+修法里最容易写错的一处是 `min_classes` 判据：多分类概率矩阵里
+**某一类概率恒为 0 是合法的**，逐列套「至少 2 个不同取值」会把合法矩阵
+全部误杀。所以逐列只查量级 / 标签语义 / 是否混入非数值，`n_unique`
+在拼接后的整块预测矩阵上算一次；单列路径的 label/numeric 语义保持不变。
+官方 `range` 层同样把 `val_cols_present` 全部 `to_numeric` 后
+`np.concatenate`，第二列 `5.0` 现在报
+`评测页要求取值在 [0.0, 1.0]，实际 [0.1, 5]`。
+
+TDD 红测 11 项里 6 项先红（第二列 1e15 / 自由文本 / 混文本 / 第三列
+1e15 / 官方 range 第二列 / `prediction_columns_checked` 字段），
+GREEN 后 11 项全过。忠实变异（两处 `for c in ...` 同时退回 `[:1]`）
+让 5 项重新变红，恢复后全绿 —— 证明断言钉的是逐列行为本身，不是注释。
+五个相关既有测试（`test_multiclass.py` / `test_official_rules.py` /
+`test_validate_output.py` / `test_submit_shapes.py` / 新测试）单独复跑
+全部 PASS 后才提交。
+
+工程小坑：`subcheck.py` 与 `run_all_tests.py` 是 CRLF 行尾，
+`edit` 工具的字面 `old_string` 带 LF 匹配不上（先报
+`old_string was not found`），改用 Node 按 CRLF 切片 `.replace` 才落盘，
+保留原行尾不引入整文件换行噪声。
+
+本轮之后 `README.md` / `docs/STATUS.md` 的引擎项数同步到 89 项
+（新增 1 个注册测试），`tests/readme-claims.test.ts` 与
+`engine/tests/test_readme_sync.py` 继续把数字钉在注册数上。
 Open objectives: (1) 面板重设计继续迭代（m03681/m03794）；(2) 全面审查代码并持续迭代（m03681）；(3) 只做本地提交、不推送 GitHub（m03794）。
