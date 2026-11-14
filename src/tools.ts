@@ -267,6 +267,25 @@ export function submitGate(settings: Settings, args: { confirm?: unknown }): Sub
   return { argv: ['--yes'], willSubmit: true }
 }
 
+/**
+ * Exit 4 is the engine's deadline gate. Both `submit` and `run --yes` can hit
+ * it: the competition no longer accepts submissions. Without one shared shape
+ * the `run` path reports a generic failure and sends the model into a pointless
+ * retrain loop. Keep the wording here so the two paths cannot drift apart.
+ */
+function closedCompetitionResult(run: ToolResult, slug: string): ToolResult {
+  return {
+    ok: false,
+    submitted: false,
+    reason: 'competition_closed',
+    error: run.error,
+    advice:
+      '这个比赛已不再接受提交。不要去改文件或重训 —— 那不会改变结果。' +
+      '换一个仍在进行的比赛，或查看：' +
+      `https://www.kaggle.com/competitions/${slug}/leaderboard`,
+  }
+}
+
 // ── ego assistance ──────────────────────────────────────────────────────────
 
 /**
@@ -742,16 +761,7 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
       // submissions. Say that plainly, because the generic failure text reads
       // like "your file is wrong" and sends people into a pointless retrain loop.
       if (typeof run.exitCode === 'number' && run.exitCode === 4) {
-        return result({
-          ok: false,
-          submitted: false,
-          reason: 'competition_closed',
-          error: run.error,
-          advice:
-            '这个比赛已不再接受提交。不要去改文件或重训 —— 那不会改变结果。' +
-            '换一个仍在进行的比赛，或查看：' +
-            `https://www.kaggle.com/competitions/${slug}/leaderboard`,
-        })
+        return result(closedCompetitionResult(run, slug))
       }
       return result({
         ...run,
@@ -881,6 +891,12 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
         }
       }
       const run = await invoke(deps, argv, { timeoutMs: 0 })
+      // `run --yes` shares the engine's deadline gate (exit 4) with `submit`.
+      // Translate it before the generic extras, or the model retrains a file
+      // that no competition will ever accept.
+      if (typeof run.exitCode === 'number' && run.exitCode === 4) {
+        return result(closedCompetitionResult(run, slug))
+      }
       // Both the clamp and the withheld submission are facts the caller would
       // otherwise have to infer from engine output. State them.
       const extra: Record<string, unknown> = {}

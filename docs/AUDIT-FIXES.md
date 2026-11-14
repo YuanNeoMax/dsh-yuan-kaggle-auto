@@ -585,4 +585,43 @@ running job 永不被回收、finished 且过 linger 的必须删。相关 `39 p
 本轮 `README.md` / `docs/STATUS.md` 的 vitest 数字同步到 349 项（新增 2 条），
 修复数 59 → 60，引擎仍 89 项、29 个 TS 文件不变。
 
+| R61 | `run --yes` 在比赛明确关闭后仍真提交；`kaggle_run` 不认识 exit 4 | 引擎在 `--yes` 前用开头查到的 deadline 硬拦返回 4；工具层抽出 `closedCompetitionResult()` 供 `submit`/`run` 共用 | 行为级红测 + 两项忠实变异 |
+
+### R61：同一道门，两条提交路径只守了一条
+
+`cmd_run` 开头调 `_deadline_gate()` 查到 `submissionsDisabled=true` 后，只把
+`skip_iterate = True`（省掉几十分钟迭代），`cli.py:1153` 的 `if args.yes:` 仍直连
+`skillbridge.submit(..., confirm=True)`。而 `cmd_submit`（`submit.py:308-314`）用同一道门
+在真提交前硬拦并返回 4。服务端已明确关闭提交时，`run --yes` 仍会触发一次外部提交动作。
+
+更隐蔽的是工具层：`src/tools.ts` 的 `kaggle_submit`（:741-755）早就把 exit 4 翻成
+`reason: "competition_closed"` + 劝止 advice，但 `kaggle_run`（:883-896）走 `invoke()`
+的通用结果，没有翻译。模型看到泛化失败，会去改 submission 文件或重训 —— 一个
+永远不会被接受的比赛。同一条外部副作用，两条路径的守卫与报错都不一致。
+
+TDD 红测（真调 `cli.cmd_run` 与 `tools.kaggle_run.execute`，不靠源码字符串）：
+D:/mumu/dsh-yuan-kaggle-auto/engine/tests/test_run_deadline_submit.py（105 行，8 断言）
+桩掉 prepare/baseline/write-sub/`_pre_submit_gate`/skillbridge.submit；
+D:/mumu/dsh-yuan-kaggle-auto/tests/run-tool.test.ts（64 行）按 submit-tool 的 vi.mock 范式
+让 runEngine 返回 exitCode 4。红测逐字：Python `exit=0 submitted=1`、
+`FAIL 退出码是截止门专用的 4 (got 0)`、`FAIL 没有触发外部提交 (calls=1)`；
+TS `expected undefined to be 'competition_closed'`。
+
+GREEN：`cli.py` 在 `if args.yes:` 前加 `if args.yes and not deadline.get("ok"):`，
+打印关闭原因、记 `steps` 的 `pre-submit-gate:false`、`_p({..., submitted:false})`、
+`return 4`；保留本地基线 submission 不删。`src/tools.ts` 抽
+`function closedCompetitionResult(run: ToolResult, slug: string): ToolResult`，
+`kaggle_submit` 与 `kaggle_run` 都在 `run.exitCode === 4` 时返回它。
+GREEN 中途 tsc 报 `TS2345: ToolResult is not assignable to RunResult` —— helper 参数
+误标成 `RunResult`，而 `invoke()` 实际返回 `ToolResult`；改成 `ToolResult` 后 tsc=0。
+教训：**类型要跟着真实返回值走**，`invoke()` 已经把 `RunResult` 转成 `ToolResult` 了。
+
+忠实变异（字节级备份/恢复，CRLF 锚点）：变异 A 只删引擎护栏 → Python 2 项红
+（`got 0` / `calls=1`）；变异 B 只删 `kaggle_run` 的 exit-4 分支 → TS 1 项红
+(`expected undefined to be 'competition_closed'`)。恢复后
+`cli byte-identical restored: true` / `ts byte-identical restored: true`，
+Py `全部通过`、TS `5 passed`、tsc=0。教训延续 R60：**同一个外部副作用若有多条
+入口，守卫和报错翻译都要挂到每条入口上**，不能只做其中一个。
+
+
 Open objectives: (1) 面板重设计继续迭代（m03681/m03794）；(2) 全面审查代码并持续迭代（m03681）；(3) 只做本地提交、不推送 GitHub（m03794）。

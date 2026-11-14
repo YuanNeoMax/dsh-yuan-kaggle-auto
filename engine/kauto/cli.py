@@ -1150,6 +1150,22 @@ def cmd_run(args) -> int:
                 _p({"steps": steps})
                 return 3
 
+        if args.yes and not deadline.get("ok"):
+            # 开头的截止预检不只是「省掉迭代」：cmd_submit 在 --yes 前用同一道门
+            # 硬拦并返回 4。run --yes 是同一条外部提交副作用，必须在这里拦住，
+            # 否则服务端已明确关闭提交时仍会触发一次外部提交动作。
+            closed_reason = deadline.get("reason") or "比赛已不接受提交"
+            closed_url = deadline.get("url")
+            print(f"[kauto] {closed_reason}", file=sys.stderr)
+            if closed_url:
+                print(f"[kauto] {closed_url}", file=sys.stderr)
+            print("[kauto] 已生成基线 submission，未提交（比赛已关闭）。", file=sys.stderr)
+            steps.append({"step": "pre-submit-gate", "ok": False,
+                          "error": closed_reason, "fatal": False})
+            _p({"steps": steps, "ok": False, "submitted": False,
+                "submission": str(kapi.work_dir(args.slug) / "submission.csv")})
+            return 4
+
         if args.yes:
             # 复用 cmd_submit 的**全部**前置门（溯源指纹 / best_node 一致性 / 形状校验）。
             # 早期这里直接调 skillbridge.submit，只做了形状校验 ——
