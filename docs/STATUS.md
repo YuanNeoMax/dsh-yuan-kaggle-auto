@@ -1,6 +1,6 @@
 # 项目现状快照
 
-> 最后更新：2026-11-14（审计 17 条 + 58 条自审修复完成）。
+> 最后更新：2026-11-14（审计 17 条 + 59 条自审修复完成）。
 > 这份文件的用途：**新会话接手时，5 分钟读完知道现在在哪、下一步做什么**。
 > 与 `ARCH.md` 的分工：ARCH 讲"结构长什么样"，这里讲"现在什么状态"。
 
@@ -10,8 +10,8 @@
 
 | 项 | 修复前 | 修复后 |
 |---|---|---|
-| TypeScript 测试 | 231 项 | **343 项**（29 文件全通过） |
-| 构建产物 | `lib/index.js` 87 kB / `lib/client.js` 28 kB | 114.85 kB / 56.03 kB，另加 17 个 `.d.ts` |
+| TypeScript 测试 | 231 项 | **347 项**（29 文件全通过） |
+| 构建产物 | `lib/index.js` 87 kB / `lib/client.js` 28 kB | 115.55 kB / 56.03 kB，另加 17 个 `.d.ts` |
 | npm 包内容 | 417 文件 / tarball 1.05 MB（含运行产物） | **152 文件 / 531 kB**，`engine/work/` 零条目 |
 | 面板路由守卫 | 只验 cookie 名前缀 | HMAC 验签 + 过期 + Origin/Host |
 | 新增文件 | — | `src/auth.ts`、`src/slug.ts`、`tsconfig.types.json`、`engine/kauto/quarantine.py`、`engine/tests/test_candidate_env.py`、`engine/tests/test_quarantine.py`、`engine/tests/test_archive_node_path.py`、`tests/slug.test.ts`、`tests/panel-contract.test.ts`、`docs/AUDIT-FIXES.md` |
@@ -35,12 +35,12 @@
 | 提交 | 本地领先 `origin/main`（审计与自审修复均未 push；不写死数字，逐条看 `git log --oneline`） |
 | tag | `v0.2.0`、`v0.3.0` |
 | 仓库 | https://github.com/YuanNeoMax/dsh-yuan-kaggle-auto |
-| TypeScript 测试 | **343 项**通过（29 文件） |
+| TypeScript 测试 | **347 项**通过（29 文件） |
 | 引擎 Python 测试 | **89 项**全绿（85 PASS + 4 SKIP） |
 | 引擎模块 | 24 个 |
 | CLI 子命令 | 21 个 |
 | `kaggle_*` 工具 | 26 个 |
-| 构建产物 | `lib/index.js` 114.85 kB / `lib/client.js` 56.03 kB，加 17 个 `.d.ts` |
+| 构建产物 | `lib/index.js` 115.55 kB / `lib/client.js` 56.03 kB，加 17 个 `.d.ts` |
 
 四项验证命令（提交前必跑）：
 

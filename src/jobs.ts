@@ -15,6 +15,8 @@ export interface Job {
   lines: string[]
   done: boolean
   ok: boolean
+  /** Total accepted pushes. This is the polling cursor's coordinate space. */
+  totalPushed: number
   startedAt: number
   finishedAt?: number
   /** Called when a job is cancelled; implementations kill their child. */
@@ -73,6 +75,7 @@ export function createJobBoard(now: () => number = Date.now): JobBoard {
         lines: [],
         done: false,
         ok: false,
+        totalPushed: 0,
         startedAt: now(),
         cancel,
         push(line: string) {
@@ -80,6 +83,9 @@ export function createJobBoard(now: () => number = Date.now): JobBoard {
           const text = line.length > MAX_LINE ? `${line.slice(0, MAX_LINE)}…` : line
           job.lines.push(text)
           // Ring buffer: drop from the head so the newest lines always survive.
+          // Count accepted pushes in an absolute sequence, never as an array
+          // index: after a drop every index shifts left by one.
+          job.totalPushed += 1
           if (job.lines.length > MAX_LINES) job.lines.splice(0, job.lines.length - MAX_LINES)
         },
         finish(ok: boolean) {
@@ -130,15 +136,26 @@ export function createJobBoard(now: () => number = Date.now): JobBoard {
 /**
  * Incremental read: only hand back lines the caller has not seen.
  *
+ * `offset` / `nextOffset` are absolute push sequence numbers, NOT indices into
+ * the retained array. The ring drops from the head once it holds MAX_LINES, so
+ * an array index stops advancing exactly when a long job gets interesting:
+ * every later poll would ask for index 2000 of a 2000-line array and receive
+ * nothing while the engine kept writing. `firstSeq` is the sequence number of
+ * job.lines[0]; a client that never polled is clamped to the retained window
+ * instead of being handed an empty tail or a duplicate prefix.
+ *
  * The completion flag is `succeeded`, not `ok` — the HTTP envelope already uses
  * `ok` for "the request was served", and collapsing the two makes a job that
  * ran and failed indistinguishable from a route that errored.
  */
 export function readJobSlice(job: Job, offset: number): { lines: string[]; nextOffset: number; done: boolean; succeeded: boolean } {
-  const start = Math.max(0, Math.min(job.lines.length, Math.floor(offset) || 0))
+  const total = job.totalPushed
+  const firstSeq = Math.max(0, total - job.lines.length)
+  const requested = Math.floor(offset) || 0
+  const start = Math.max(firstSeq, Math.min(total, requested))
   return {
-    lines: job.lines.slice(start),
-    nextOffset: job.lines.length,
+    lines: job.lines.slice(start - firstSeq),
+    nextOffset: total,
     done: job.done,
     succeeded: job.ok,
   }

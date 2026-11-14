@@ -522,4 +522,40 @@ GREEN 最小实现：
 本轮之后 `README.md` / `docs/STATUS.md` 的 vitest 数字同步到 343 项（新增 3 条契约断言），
 引擎仍 89 项、29 个 TS 文件不变；`tests/readme-claims.test.ts` 继续校验数字存在。
 
+| R59 | `src/jobs.ts` 的轮询游标 `nextOffset` 是**保留数组的下标**：日志超过 `MAX_LINES = 2000` 后 `splice` 从头丢行，数组长度钉在 2000，`nextOffset` 再也不涨；面板拿它当 offset 回传，长任务后半段的新日志一条都收不到 | `src/jobs.ts`、`tests/jobs.test.ts` | 引入 `totalPushed` 绝对序号，`readJobSlice` 按 `firstSeq = total - lines.length` 换算；从未轮询的客户端钳到保留窗口 |
+
+### R59：环形缓冲一绕，轮询游标就钉死了
+
+`src/jobs.ts` 的 `push()` 用 `job.lines.splice(0, job.lines.length - MAX_LINES)` 保留最新 2000 行，
+而 `readJobSlice()` 把 `offset` 直接当数组下标：`nextOffset: job.lines.length`。
+缓冲未满时两者恰好相等，一旦绕环，数组长度永远 2000，`nextOffset` 也永远 2000。
+`src/client/index.tsx` 的轮询把 `payload.nextOffset` 原样回传给 `/job?offset=`，
+`src/routes.ts:468` 是唯一入口 —— 于是 **长任务写到第 2001 行时，面板此后收不到任何新日志**，
+环形缓冲本来要保住的「最新尾巴」恰恰是丢给用户的那一段。这是典型的静默失败：没有报错，日志只是停了。
+
+TDD 红测（`tests/jobs.test.ts` 10 → 14 项）：每 push 后按 `nextOffset` 轮询一条 2020 行流、
+2010 行后 `readJobSlice(job, 2000)` 要 10 行尾巴且 `nextOffset=2010`、
+2050 行后 offset 0 要保留窗口 line-50..line-2049 且 `nextOffset=2050`、完成后 push 不推进序号。
+三条红：`AssertionError: expected 'line-1999' to be 'line-2019'`、`expected 2000 to be 2010`、
+`expected 2000 to be 2050`（`3 failed | 11 passed (14)`）；第 4 条本来绿，作为「完成后不推进」回归。
+
+GREEN：`Job` 加 `totalPushed`，`push()` 在 splice 前 `job.totalPushed += 1`；
+`readJobSlice` 改用绝对序号坐标 `total` / `firstSeq`，`lines: job.lines.slice(start - firstSeq)`、
+`nextOffset: total`，并把从未轮询的 `offset=0` 钳到 `firstSeq`（返回保留窗口而非空或重复前缀）。
+相关测试 `37 passed (37)`、`tsc=0`。第一条断言随后强化成
+`expect(seen).toEqual(Array.from({ length: 2_020 }, (_, i) => 'line-' + i))` ——
+整条流顺序比对，而不是「看尾缀 contains」那种绕环后也能假绿的写法。
+
+忠实变异：删 `job.totalPushed += 1` 并把 `readJobSlice` 整段还原成旧数组下标实现
+（其余新增字段保留，不引入别的赋值）→ 仍 `3 failed | 11 passed`，失败点与红测一致。
+字节级恢复 `byte-identical restored: true bytes=5113` 后 `37 passed`、`tsc=0`。
+
+教训：**游标坐标系不能用会被裁剪的数组下标**；保留窗口的起点要用绝对序号换算。
+另一条是老毛病 ——「看到最后一行对」不等于「整条流没断」，断言要覆盖绕环之后的那一段。
+相关文件全是 LF 行尾（`src/jobs.ts`、`tests/jobs.test.ts`、`src/client/index.tsx`、`src/routes.ts`），
+`tools.edit` 直接命中，与 R57 的 CRLF 坑不同。
+
+本轮 `README.md` / `docs/STATUS.md` 的 vitest 数字同步到 347 项（新增 4 条），
+修复数 58 → 59，引擎仍 89 项、29 个 TS 文件不变。
+
 Open objectives: (1) 面板重设计继续迭代（m03681/m03794）；(2) 全面审查代码并持续迭代（m03681）；(3) 只做本地提交、不推送 GitHub（m03794）。
