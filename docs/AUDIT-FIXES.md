@@ -756,4 +756,38 @@ GREEN 最小实现：`FAIL_PAT` 改大小写敏感且带 `\b`，新增
 - 忠实变异：`git show HEAD:engine/kauto/_runner.py` 还原旧实现，`MUT_EXIT=1`、`11 项未通过`；`restored byte-identical=true bytes=29971` 后 `RESTORED_EXIT=0`、`全部通过`。
 - 定向测试从 `engine/` 目录跑（相对 `work/demo-comp` 才存在）：`test_sandbox_path_boundary.py`、`test_candidate_env.py`、`test_structural_noleak.py`、`test_rowcontract.py`、`test_oof.py` 全 exit 0。
 - 教训：目录授权是路径集合关系，不是字符串包含；换 API 不是新权限模型，所有写入入口必须共用同一判据。
+## 第十五轮：提交前校验把失败理由藏在 stderr 里（R66）
+
+| 编号 | 发现 | 修复 | 证据 |
+| --- | --- | --- | --- |
+| R66 | `engine/kauto/skillbridge.py:380` 的 `text = (out or err).strip()` 把 stdout 与 stderr 二选一；stdout 有进度输出时 stderr 的缺样例/权限失败理由被吞掉，stdout 带成功文案而 stderr 报 `FATAL` 时还会误判通过，提交门可能放行上游实际失败的校验 | `engine/kauto/skillbridge.py`、`engine/tests/test_validate_bridge_result.py` | 两路输出合并进 `output`；成功文案按 vendor 契约只看 stdout（stdout 为空才看 stderr）；`rc=0` 但 stderr 有 `FATAL` / `error:` / traceback 时 fail-closed；13 项行为断言 + 忠实变异 3 项红 |
+
+### R66：`(out or err)` 不是「合并输出」，是「丢弃一路」
+
+系统排查先对齐上游事实：`engine/vendor/kaggle-skill/skills/kaggle/modules/competitions/scripts/competition_validate.py:22-23` 写明退出码契约：0 为通过（允许 warning），1 为检查失败，2 为文件缺失，4 为找不到样例；`:326-328` 缺样例时把原因写 stderr，`:334`/`:337`/`:339` 把结论写 stdout。旧桥接却把两路输出用 `out or err` 二选一：
+
+- stdout 有 `Progress: checking rows` 时，stderr 的 `no sample submission` / `HTTP 403` 完全不进返回 `output`，调用方只知道 `passed=false`，看不到原因。
+- stdout 出现 `Every check passed.` 且 stderr 出现 `FATAL: upstream validation failed` 时，`rc=0` 仍被判通过；提交门拿这个布尔值当形状校验绿灯。
+- 成功文案只出现在 stderr 而 stdout 有进度正文时，旧逻辑反过来判失败。
+
+红测（真调 `skillbridge.validate()`，mock `_run` 返回 `(out, err, rc)`）逐字输出：`RED2_EXIT=1`、`3 项未通过`：`FAIL stdout 与 stderr 同时出现时保留 stderr  (Progress: checking rows\nOK columns)`、`FAIL stdout 成功但 stderr 报致命错误时不放行  (True)`、`FAIL stderr 的致命原因出现在 output  (Every check passed. The shape is right.)`。同时保留 vendor 既有契约：`缺 sample 返回 passed=false`、`检查失败返回 passed=false`、`带 warning 的通过文案放行`、`普通 warning 不挡住 exit=0 的成功`。
+
+GREEN 关键行：
+
+```python
+out_text = (out or "").strip()
+err_text = (err or "").strip()
+pass_text = out_text or err_text
+passed = "Every check passed" in pass_text or "No check failed" in pass_text
+fatal = re.search(r"(?mi)^\s*(?:fatal|error)\b\s*:?|Traceback \(most recent call last\)", err_text)
+text = "\n".join(part for part in (out_text, err_text) if part).strip()
+return {"passed": bool(passed) and rc == 0 and fatal is None,
+        "exit": rc, "output": text[-2000:]}
+```
+
+忠实变异只把 `skillbridge.py` 还原成 GREEN 前字节（`mutant bytes=34532`，`green bytes=35204`），红测回到 `3 项未通过`、`MUT_EXIT=1`；恢复后 `restored byte-identical=true bytes=35204`、`RESTORED_EXIT=0`、`全部通过`。定向 `npx tsc -p tsconfig.json --noEmit` 为 `TSC=0`。
+
+教训：**两条输出流是不同语义，不是一个字符串的备用来源**。stdout 承载机器判据，stderr 承载诊断与致命原因；桥接层把其中一路丢掉，等于把提交门的解释能力和 fail-closed 判据一起丢掉。
+
+
 Open objectives: (1) 面板重设计继续迭代（m03681/m03794）；(2) 全面审查代码并持续迭代（m03681）；(3) 只做本地提交、不推送 GitHub（m03794）。

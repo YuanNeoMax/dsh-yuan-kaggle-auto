@@ -377,9 +377,18 @@ def validate(sub_file: Path, sample: Path | None = None, slug: str | None = None
     if sample:
         cmd += ["--sample", str(Path(sample).resolve())]
     out, err, rc = _run(cmd, timeout=120)
-    text = (out or err).strip()
-    passed = "Every check passed" in text or "No check failed" in text
-    return {"passed": bool(passed) and rc == 0, "exit": rc, "output": text[-2000:]}
+    out_text = (out or "").strip()
+    err_text = (err or "").strip()
+    # vendor 的成功文案写在 stdout；stdout 有正文时，stderr 里的诊断文案
+    # 不能反过来把校验判成通过。两路都保留在 output，供提交门解释原因。
+    pass_text = out_text or err_text
+    passed = "Every check passed" in pass_text or "No check failed" in pass_text
+    # rc=0 但上游在 stderr 留下 FATAL / error: / traceback 时，说明桥接层
+    # 看到了脚本没计入退出码的致命原因；提交门必须 fail-closed。
+    fatal = re.search(r"(?mi)^\s*(?:fatal|error)\b\s*:?|Traceback \(most recent call last\)", err_text)
+    text = "\n".join(part for part in (out_text, err_text) if part).strip()
+    return {"passed": bool(passed) and rc == 0 and fatal is None,
+            "exit": rc, "output": text[-2000:]}
 
 
 def submit(sub_file: Path, slug: str, message: str, confirm: bool,

@@ -35,6 +35,12 @@
   的文件守卫。并且 `pathlib.write_text` / `io.open` / `os.open` 不走 `builtins.open`，
   换个 API 即可绕过。现在按 `os.path.commonpath` 判目录边界，四个写入入口共用
   同一判据；新增行为级测试真跑候选并覆盖兄弟目录、父目录与授权目录。
+- **提交前形状校验桥接不再吞掉 stderr**：`skillbridge.validate()` 原来用
+  `(out or err)` 二选一：stdout 有进度输出时，stderr 里的缺样例/权限失败原因
+  会消失；stdout 带成功文案而 stderr 报致命错误时还会误判通过。现在两路输出
+  都进 `output`，成功文案只在 stdout（或 stdout 为空时的 stderr）中判，
+  `FATAL` / `error:` / traceback 形式的 stderr 在 `rc=0` 时也 fail-closed。
+
 ## [0.3.0] - 2026-11-08
 
 ### 修复
