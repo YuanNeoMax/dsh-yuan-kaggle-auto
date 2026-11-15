@@ -72,6 +72,7 @@ def ready_files():
         "submission.csv": body,
         "submission_provenance.json": {"source": "best_node", "node_id": "n1",
                                        "submission_sha256_16": sha},
+        "best_test_pred.npy": "fake-npy",
         "best_test_pred.npy.meta.json": {"features_fingerprint": "fp-aaaa"},
     }
 
@@ -148,6 +149,8 @@ mark("建议重跑 write-sub", "kaggle_write_sub" in tools_of(out))
 print("\n=== 7) 特征指纹陈旧（含融合 sidecar）===")
 files = ready_files()
 files["best_test_pred.npy.meta.json"]["features_fingerprint"] = "fp-old"
+files["blend_test_pred.npy"] = "fake-blend-npy"
+files["blend.json"] = {"ok": True, "gain_vs_best_single": 0.01, "pred_kind": "valid"}
 files["blend_test_pred.npy.meta.json"] = {"features_fingerprint": "fp-old"}
 out, _ = build("stale", files)
 mark("两个陈旧预测都被点名", set(out.get("stale_predictions") or []) ==
@@ -221,6 +224,45 @@ mark("cmd_insights 退出 0", rc == 0, str(rc))
 mark("stdout 是合法 JSON 且带 stage", isinstance(payload, dict) and
      payload.get("stage") == "ready_to_submit", str(payload)[:160])
 tmp.cleanup()
+
+print("\n=== 14) 无法证明预测是当前的，就必须 fail-closed ===")
+cases = [
+    ("缺 sidecar", lambda f: f.pop("best_test_pred.npy.meta.json")),
+    ("sidecar 指纹为 null", lambda f: f["best_test_pred.npy.meta.json"].__setitem__("features_fingerprint", None)),
+    ("sidecar 损坏", lambda f: f.__setitem__("best_test_pred.npy.meta.json", "{bad json")),
+]
+for idx, (label, mutate) in enumerate(cases):
+    files = ready_files()
+    mutate(files)
+    out, _ = build("uncertain-" + str(idx), files)
+    mark(label + " 被列入 stale_predictions", "best_test_pred.npy" in (out.get("stale_predictions") or []),
+         str(out.get("stale_predictions")))
+    mark(label + " stage=needs_attention", out.get("stage") == "needs_attention", str(out.get("stage")))
+    mark(label + " 建议重跑 write-sub", "kaggle_write_sub" in tools_of(out), str(tools_of(out)))
+
+print("\n=== 15) 孤立的 sidecar 不该冒充预测文件 ===")
+files = ready_files()
+files.pop("best_test_pred.npy")
+files["best_test_pred.npy.meta.json"]["features_fingerprint"] = "fp-old"
+out, _ = build("orphan-sidecar", files)
+mark("孤立 sidecar 不列入 stale_predictions", (out.get("stale_predictions") or []) == [],
+     str(out.get("stale_predictions")))
+mark("孤立 sidecar 不挡住 ready_to_submit", out.get("stage") == "ready_to_submit", str(out.get("stage")))
+
+print("\n=== 16) 只有当前会选中的预测来源应该形成 blocker ===")
+files = ready_files()
+files["best_test_pred.npy.meta.json"]["features_fingerprint"] = "fp-old"
+files["blend_test_pred.npy"] = "fake-blend-npy"
+files["blend.json"] = {"ok": True, "gain_vs_best_single": 0.01, "pred_kind": "valid"}
+files["blend_test_pred.npy.meta.json"] = {"features_fingerprint": "fp-aaaa"}
+out, _ = build("blend-selected", files)
+mark("仍记录未选中的 best 预测陈旧", (out.get("stale_predictions") or []) == ["best_test_pred.npy"],
+     str(out.get("stale_predictions")))
+mark("selected_prediction_source 指向 blend",
+     (out.get("submission") or {}).get("selected_prediction_source") == "blend_test_pred.npy",
+     str((out.get("submission") or {}).get("selected_prediction_source")))
+mark("未选中的 best 陈旧不挡 stage", out.get("stage") == "ready_to_submit", str(out.get("stage")))
+mark("不建议无谓重建 submission", "kaggle_write_sub" not in tools_of(out), str(tools_of(out)))
 
 print("\n=== 汇总 ===")
 bad = [n for n, ok in results if not ok]

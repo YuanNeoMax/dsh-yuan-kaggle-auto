@@ -13,6 +13,22 @@
   零联网、零写盘、零配额；单个损坏 JSON 只记 `read_errors`，不拖垮整次诊断。
   与 `kaggle_status`（远程提交列表）、`kaggle_receipt`（最近一次收据）互补。
 
+### 修复
+
+- **洞察的指纹判据与 `write-sub` 不一致**：离线洞察曾把缺 sidecar / 指纹为
+  `null` / sidecar 损坏当成「没有确证的不一致」而放行，而 `write-sub` 会
+  fail-closed 地拒绝复用；并且会拿未选中的单模预测旧指纹误挡融合提交。
+  现在镜像 `submission_from_best` 的来源优先级，输出
+  `submission.selected_prediction_source`，只有当前会复用的预测才形成
+  blocker 与 `kaggle_write_sub` 建议。
+
+- **回归运行器把普通文案判成失败**：`engine/run_all_tests.py` 旧
+  `FAIL_PAT` 大小写不敏感地扫整段输出，R63 洞察测试退出码 0、16 组断言全过，
+  仍因标题里的 `fail-closed` 被判 `FAIL hits=['fail']`；`UNEXPECTED_EOF_WHILE_READING`
+  这类标识符也会误中。现在 `failure_hits()` 只认大小写敏感、带词边界的显式失败
+  标记，并跳过 `PASS` / `OK` / `INFO` / `SKIP` / `全部通过` 结果行；退出码 77、
+  非零退出码与真实 Traceback 的语义不变。
+
 ## [0.3.0] - 2026-11-08
 
 ### 修复

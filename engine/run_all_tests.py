@@ -6,7 +6,7 @@
 
 所以这里做两件事：
 1. 顺序跑每个脚本，捕获退出码；
-2. 同时把输出里明显的失败信号（FAIL / MISMATCH / Traceback / UNEXPECTEDED）
+2. 同时把输出里明显的失败信号（FAIL / MISMATCH / AssertionError / UNEXPECTED）
    标出来，避免"脚本没崩但结果不对"被当成通过。
 
 用法（两种布局都认）：
@@ -138,14 +138,29 @@ PROBE = [
     "test_multicol_subcheck.py",
     "test_run_deadline_submit.py",
     "test_insights.py",
+    "test_runner_failure_markers.py",
 ]
 
-# 只把这些当作真失败信号。
+# 文本判据只认「显式失败标记」，不把普通文案当失败。
 #
-# 注意「Traceback」不能算：好几个测试脚本会**故意**构造带 Traceback 的
-# 报错字符串来模拟失败节点（test_journal.py 就是），按关键词扫会误报。
-# 判据改成：非零退出码 / 显式的断言式关键字。
-FAIL_PAT = re.compile(r"(MISMATCH|UNEXPECTED|AssertionError|\bFAIL\b)", re.I)
+# 旧版拿大小写不敏感的正则扫整段输出：R63 洞察测试有一行标题
+# 「就必须 fail-closed」，退出码 0、断言全过，却因 \bfail\b 被判 FAIL；
+# UNEXPECTED_EOF_WHILE_READING 这类标识符也会被 UNEXPECTED 命中。
+# 现在大小写敏感 + 词边界；以 PASS/OK/INFO/SKIP/全部通过 开头的
+# 结果行整行跳过（诊断细节里引用 FAIL 只是文案）。Traceback 仍
+# 由 _is_real_failure 单独处理，真实抛栈始终算失败。
+FAIL_PAT = re.compile(r"(\bMISMATCH\b|\bUNEXPECTED\b|\bAssertionError\b|\bFAIL\b)")
+_OK_LINE = re.compile(r"^\s*(?:PASS\b|OK\b|INFO\b|SKIP\b|全部通过)")
+
+
+def failure_hits(text: str) -> list[str]:
+    """返回输出里的显式失败标记；通过行与普通文案都不算。"""
+    found = set()
+    for line in text.splitlines():
+        if _OK_LINE.match(line):
+            continue
+        found.update(m.group(0) for m in FAIL_PAT.finditer(line))
+    return sorted(found)
 
 
 def _is_real_failure(text: str) -> bool:
@@ -165,7 +180,7 @@ def run_one(name: str) -> dict:
                        cwd=str(ROOT), timeout=1800)
     dt = round(time.time() - t0, 1)
     out = (p.stdout or "") + (p.stderr or "")
-    hits = sorted({m.group(0) for m in FAIL_PAT.finditer(out)})
+    hits = failure_hits(out)
     real_crash = p.returncode != 0 and _is_real_failure(out)
     # Exit 77 is the shared "precondition absent" code (_layout_guard.SKIP_CODE).
     # A test whose target belongs to a user workspace (README, a prepared

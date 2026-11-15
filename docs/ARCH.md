@@ -8,7 +8,7 @@
 一个 DSH 插件：**宿主层只做装配**（面板、工具、路由、可选项安装），
 **所有 Kaggle 与建模语义留在随包分发的 Python 引擎里**。
 
-这个切分不是审美选择，是为了让引擎的 91 项行为测试在插件包装之后依然有效 ——
+这个切分不是审美选择，是为了让引擎的 92 项行为测试在插件包装之后依然有效 ——
 如果业务逻辑长到 TypeScript 里，那些测试就只能测到一个壳。
 
 ## 1. 目录
@@ -32,7 +32,7 @@ dsh-yuan-kaggle-auto/
       icons.ts          8 个手绘 SVG 图标（currentColor 遮罩）
   engine/
     kauto/              引擎源码（25 个模块）—— 唯一业务逻辑所在
-    tests/              97 个测试脚本（91 项注册进 run_all_tests）
+    tests/              97 个测试脚本（92 项注册进 run_all_tests）
     tools/              测试依赖的开发脚本
     fixtures/           合成夹具（demo-comp / dirty-comp / lz-comp）
     work/               夹具的已准备产物（测试需要）
@@ -195,7 +195,7 @@ kaggle_submit { slug, confirm }        tools.ts: submitGate()
 | `spawn('pnpm.cmd')` 抛 EINVAL | Windows 上一键装 ego 从未成功 |
 | `shell: true` 吃掉 `^` | 装错版本还报成功 |
 | `meta.json` 存打包者机器的绝对路径 | 包内夹具在别人机器上全失效 |
-| `PACKAGE_ROOT` 只在安装后成立 | 25 个工具找不到引擎 |
+| `PACKAGE_ROOT` 只在安装后成立 | 27 个工具找不到引擎 |
 | 测试断言写死 `/` 分隔符 | 在本机红、在 mac 绿 |
 
 检测：**在真实形态下跑，而不是在仓库里跑**
@@ -284,8 +284,8 @@ kaggle_submit { slug, confirm }        tools.ts: submitGate()
 
 ```bash
 pnpm typecheck        # tsc 两种配置都不许报错
-pnpm test             # vitest 54 项（含真实 spawn 的集成测试）
-pnpm test:engine      # 引擎 68 项（含 SKIP）
+pnpm test             # vitest 353 项（含真实 spawn 的集成测试）
+pnpm test:engine      # 引擎 92 项（含 SKIP）
 pnpm build            # lib/index.js + lib/client.js
 pnpm smoke            # 真引擎跑 doctor + list --format json
 ```
@@ -311,7 +311,7 @@ pnpm smoke            # 真引擎跑 doctor + list --format json
 `PACKAGE_ROOT` 由 `lib/index.js` 的位置推导（`dirname(import.meta.url)/..`）。
 在仓库里它指向 checkout 根，`engine/` 就在旁边；装上之后它指向
 `node_modules/dsh-yuan-kaggle-auto/`，而 `engine/` 也必须在那里 ——
-否则 25 个工具全部找不到引擎，报出的还是"未初始化"这种指向错误方向的提示。
+否则 27 个工具全部找不到引擎，报出的还是"未初始化"这种指向错误方向的提示。
 
 `tests/install-shape.test.ts` 真实 `npm pack` → 解压 → 断言
 `lib/index.js` 与 `engine/` 相邻、`engineDirectory` 落在包内、运行时必需文件齐全。

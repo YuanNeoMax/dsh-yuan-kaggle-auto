@@ -112,26 +112,42 @@ def build(slug: str) -> dict:
             "submission.csv 的 sha256_16 与 submission_provenance.json 不一致；重跑 write-sub 再提交")
 
     # ── 预测 sidecar 与当前特征集的一致性 ──────────────────────────────
-    # submission_from_best 对缺 sidecar 是 fail-closed；这里只做诊断，
-    # 所以只报告能确证的不一致，不把「没盖戳」当成已经证明的陈旧。
+    # 镜像 submission_from_best 的来源优先级与 fail-closed 语义：
+    # blend.json(ok=true) + blend_test_pred.npy 存在时，只有融合预测会被复用；
+    # 其它预测文件里的旧指纹是历史信息，不该挡住当前提交。缺 sidecar / 指纹为
+    # null / sidecar 损坏时都无法证明「这份预测是当前特征集算的」，判为陈旧。
     current_fp = (baseline_raw or {}).get("features_fingerprint")
+    blend_pred = work / "blend_test_pred.npy"
+    blend_ok = bool((blend_raw or {}).get("ok")) and blend_pred.exists()
+    selected_pred = "blend_test_pred.npy" if blend_ok else "best_test_pred.npy"
+    submission["selected_prediction_source"] = selected_pred
     stale_predictions: list[str] = []
+    selected_stale = False
     if isinstance(current_fp, str) and current_fp:
         for pred_name in ("best_test_pred.npy", "blend_test_pred.npy"):
+            if not (work / pred_name).exists():
+                continue   # 没有预测文件，孤立 sidecar 不是证据
             sidecar = work / (pred_name + ".meta.json")
             if not sidecar.exists():
-                continue
-            record, err = _read_json(sidecar)
-            if err:
-                read_errors.append(f"{sidecar.name}: {err}")
-                continue
-            recorded_fp = (record or {}).get("features_fingerprint")
-            if isinstance(recorded_fp, str) and recorded_fp and recorded_fp != current_fp:
+                stale = True
+                recorded_fp = None
+                cause = "缺少特征指纹记录（旧产物）"
+            else:
+                record, err = _read_json(sidecar)
+                if err:
+                    read_errors.append(f"{sidecar.name}: {err}")
+                    stale, recorded_fp, cause = True, None, "指纹记录损坏"
+                else:
+                    recorded_fp = (record or {}).get("features_fingerprint")
+                    stale = recorded_fp != current_fp
+                    cause = "指纹不一致"
+            if stale:
                 stale_predictions.append(pred_name)
-    if stale_predictions:
-        blockers.append(
-            "预测指纹与 baseline.json 不一致：" + ", ".join(stale_predictions) + "；重跑 write-sub")
-
+                if pred_name == selected_pred:
+                    selected_stale = True
+                    blockers.append(
+                        f"当前会复用的 {pred_name} {cause}；重跑 write-sub "
+                        f"(baseline={current_fp}, recorded={recorded_fp})")
     status = (receipt_raw or {}).get("status")
     if status in {"blocked", "failed", "timeout"}:
         reason = str((receipt_raw or {}).get("reason") or "无原因")[:160]
@@ -169,7 +185,7 @@ def build(slug: str) -> dict:
     elif blockers:
         stage = "needs_attention"
         next_actions = []
-        if stale_predictions or provenance_matches is False:
+        if selected_stale or provenance_matches is False:
             next_actions.append(
                 _action("kaggle_write_sub", slug, "本地产物不一致；重建 submission 与溯源记录"))
         if status in {"blocked", "failed", "timeout"}:

@@ -656,4 +656,91 @@ Py「全部通过」、TS 3 passed、tsc=0、`MUTANT` 零残留。
 `insights` 这个词是恒绿断言；零联网、只读两条承诺要用 `kapi.run` 零调用守卫与调用前后
 的目录字节快照钉住。
 
+
+## 第十二轮：离线洞察的判据必须跟真实提交链路一致（R63）
+
+| # | 问题 | 位置 | 修法 |
+|---|---|---|---|
+| R63 | `kaggle_insights` 对缺 sidecar / `null` 指纹 / 损坏 sidecar 放行，与 `submission_from_best` 的 fail-closed 相反；孤立 sidecar 也会被当成陈旧预测；融合被选中时，未使用的单模旧指纹仍挡提交 | `engine/kauto/insights.py` / `engine/tests/test_insights.py` | 镜像 `write-sub` 的来源优先级，记录 `selected_prediction_source`；只有存在且被选中的预测形成 blocker，其它陈旧只进 `stale_predictions` |
+
+### R63：诊断读的是「当前会被复用的产物」，不是所有历史文件
+
+发现路径：R62 提交 `d8ac1c0` 后复核真实夹具，发现
+`D:/mumu/dsh-yuan-kaggle-auto/engine/work/demo-comp/baseline.json` 的
+`features_fingerprint` 为 `null`，`best_test_pred.npy.meta.json` 也为
+`{"features_fingerprint": null, ...}`；同时通读
+`D:/mumu/dsh-yuan-kaggle-auto/engine/kauto/iter.py:718` 的
+`def submission_from_best(slug: str, use_blend: bool | None = None) -> dict:`
+确认写入侧是 fail-closed：
+`if cur_fp: stale = (recorded_fp != cur_fp)`，缺 sidecar 在 `cur_fp` 存在时
+判陈旧。旧洞察注释却写「只报告能确证的不一致，不把没盖戳当成已经证明的陈旧」，
+于是 `ready_to_submit` 会建议提交一份 `write-sub` 明确会拒绝复用的预测。
+另核对 `submission_from_best` :748-763 的来源优先级：`blend.json(ok=true)` +
+`blend_test_pred.npy` 存在时选融合，否则选 `best_test_pred.npy`。
+
+TDD 红测：在 `D:/mumu/dsh-yuan-kaggle-auto/engine/tests/test_insights.py`
+新增 14/15/16 三组行为断言。红测逐字：`14 项未通过`、
+`FAIL 缺 sidecar 被列入 stale_predictions  ([])`、
+`FAIL sidecar 指纹为 null stage=needs_attention  (ready_to_submit)`、
+`FAIL 孤立 sidecar 不挡住 ready_to_submit  (needs_attention)`、
+`FAIL selected_prediction_source 指向 blend  (None)`、
+`FAIL 未选中的 best 陈旧不挡 stage  (needs_attention)`。
+
+GREEN：在 `D:/mumu/dsh-yuan-kaggle-auto/engine/kauto/insights.py` 计算
+`blend_ok = bool((blend_raw or {}).get("ok")) and blend_pred.exists()`、
+`selected_pred = "blend_test_pred.npy" if blend_ok else "best_test_pred.npy"`、
+`submission["selected_prediction_source"] = selected_pred`；仅当 npy 文件存在才
+检查 sidecar，缺/坏/`null` 指纹都判陈旧；`selected_stale` 才进 `blockers` 并建议
+`kaggle_write_sub`。定向 `PY_EXIT=0`、`全部通过`、tsc=0、工具层 3 passed。
+
+忠实变异：用 `git show HEAD:engine/kauto/insights.py` 导回 R62 版本作为变异体
+（`mutant bytes=9347 green bytes=10339 equals_green=false`），红测重新报
+`MUT_PY_EXIT=1` 与 `14 项未通过`；字节恢复
+`restored byte-identical=true bytes=10339` 后 `RESTORED_PY_EXIT=0`、
+`全部通过`。真实夹具复核 `kauto insights demo-comp` 输出
+`selected_prediction_source: "best_test_pred.npy"`、`stage: "ready_to_submit"`、
+`stale_predictions: []`、`blockers: []`。
+
+教训：**诊断工具的判据与执行器必须同源**。离线洞察说「可提交」而 `write-sub`
+会拒绝复用，是把绿灯放在一条实际会失败的路径上；同一份历史产物是否算 blocker，
+还要看当前来源优先级选中了谁。
+
+## 第十三轮：回归运行器自己把绿灯判成红灯（R64）
+
+| 编号 | 问题 | 位置 | 修法 |
+|---|---|---|---|
+| R64 | `engine/run_all_tests.py:149` 的 `FAIL_PAT` 大小写不敏感、整段扫词，把 `test_insights.py` 标题里的 `fail-closed` 命中成 `hits=['fail']`；`UNEXPECTED_EOF_WHILE_READING` 之类标识符也会误中。退出码 0、断言全 PASS 的脚本被整套回归误判 FAIL | `engine/run_all_tests.py`、`engine/tests/test_runner_failure_markers.py` | 抽出 `failure_hits(text)`：大小写敏感 + 词边界 + 跳过 `PASS` / `OK` / `INFO` / `SKIP` / `全部通过` 结果行；`run_one()` 保留 exit 77 / 非零 / 显式标记 / Traceback 语义；15 项行为级断言 + 忠实变异 |
+
+### R64：文本判据必须认「显式失败标记」，不能认普通文案
+
+发现路径：R63 全量引擎回归 `bash-2bdc0b564c18463a` 输出 `engine=1`，
+D:/mumu/_engine_tests_r63_final.log:91 为
+`FAIL  test_insights.py             1.9s  fail`，但同一次 `test_insights.py`
+子进程 `returncode 0`、16 组断言全 PASS、末尾 `全部通过`。精确复现得到
+`hits ['fail']` 与 `lines_with_FAIL ['=== 14) ... fail-closed ===']`。
+根因是 `FAIL_PAT = re.compile(r"(MISMATCH|UNEXPECTED|AssertionError|\bFAIL\b)", re.I)`
+加 `sorted({m.group(0) for m in FAIL_PAT.finditer(out)})`：小写 `fail`、
+`UNEXPECTED_EOF_WHILE_READING` 都会命中。
+
+TDD 红测：`engine/tests/test_runner_failure_markers.py` 真调
+`runner.run_one("test_insights.py")`，并直接测 `failure_hits()` 的 12 类文本；
+初版红测 `RED_EXIT=1`、`9 项未通过`。加入第 5 组「PASS 结果行里引用
+标记只是诊断文案」后共 15 项断言，GREEN 输出 `全部通过`、`GREEN_EXIT=0`。
+
+GREEN 最小实现：`FAIL_PAT` 改大小写敏感且带 `\b`，新增
+`_OK_LINE = re.compile(r"^\s*(?:PASS\b|OK\b|INFO\b|SKIP\b|全部通过)")`
+与 `def failure_hits(text: str) -> list[str]:`；逐行过滤通过行后收集标记，
+`run_one()` 的 `hits = failure_hits(out)` 替换旧整段扫词。
+
+忠实变异：字节备份 GREEN 版本，只把 `failure_hits()` 还原成旧整段
+大小写不敏感扫词，R64 测试重新红：
+`7 项未通过：test_insights.py 被判 OK, fail-closed 标题不命中, 全小写 fail 单词不命中, 标识符 UNEXPECTED_EOF 不命中, PASS 行里的 FAIL 文案不命中, PASS 行里的 MISMATCH 文案不命中, PASS 行里的 AssertionError 文案不命中`；
+`byte-identical restored=true` 后 `全部通过`、`RESTORED_EXIT=0`，
+`MUTANT_GREP_COUNT=0`。
+
+教训：**回归运行器自己也是被测代码**。把整段 stdout 拿去做关键词匹配，
+测试标题、诊断文案、标识符都会变成假红；判据要认测试显式打出的失败标记，
+并且连运行器自己打印的 `PASS ... FAIL ...` 这类结果行也要豁免，否则新测试一
+描述旧标记就再次自误报。
+
 Open objectives: (1) 面板重设计继续迭代（m03681/m03794）；(2) 全面审查代码并持续迭代（m03681）；(3) 只做本地提交、不推送 GitHub（m03794）。

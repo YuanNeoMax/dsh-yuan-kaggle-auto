@@ -63,9 +63,11 @@ provenance_node_id / provenance_matches）,
   `sha256(submission.csv)[:16]`：不符 → `provenance_matches=false` + blocker。
 - `baseline.json.features_fingerprint` 与
   `best_test_pred.npy.meta.json` / `blend_test_pred.npy.meta.json`
-  的 `features_fingerprint`：不符 → 进 `stale_predictions` + blocker。
-  缺 sidecar 且不缺 baseline 指纹时不判陈旧（与 `submission_from_best`
-  的 fail-closed 不同：这里是**诊断**，只报告能确证的不一致）。
+  的 `features_fingerprint`：不符、缺 sidecar、sidecar 损坏或指纹为 `null`
+  → 与 `submission_from_best` 一样 fail-closed，记入 `stale_predictions`。
+  实际预测文件存在才检查；孤立 sidecar 不冒充陈旧产物。
+- `blend.json(ok=true)` 且 `blend_test_pred.npy` 存在时，当前来源是融合预测；
+  只有选中的预测形成 blocker，未选中的历史指纹只记录不挡 `stage`。
 
 ## 错误与边界
 
