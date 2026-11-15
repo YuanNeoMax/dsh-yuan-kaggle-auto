@@ -68,6 +68,7 @@ def _install_guard():
     调用点当场失败，并给出明确原因。
     """
     import builtins
+    import io, pathlib
 
     # ── 把 n_jobs 钉成 1 ────────────────────────────────────────────────────
     # 实测（真实 LLM 跑 titanic）：候选代码写了 `n_jobs=-1`（sklearn 的常见写法），
@@ -115,16 +116,24 @@ def _install_guard():
     except Exception:
         pass
 
-    allowed_prefixes = tuple(os.path.abspath(p) for p in (GEN, WORK))
+    # 路径边界而不是字符串前缀：/.../work 及格后，/.../work_escape 也曾以
+    # 同一个前缀开头。container=None 时这层 Python guard 就是唯一的文件守卫，
+    # 前缀判断等于把"授权目录外的同级目录"一起放行。
+    allowed_roots = tuple(os.path.normcase(os.path.abspath(p)) for p in (GEN, WORK))
 
     def _check_path(path):
         try:
-            p = os.path.abspath(os.fspath(path))
+            p = os.path.normcase(os.path.abspath(os.fspath(path)))
         except Exception:
             return
-        if not p.startswith(allowed_prefixes):
-            raise PermissionError(
-                "kauto 沙箱：只允许在 gen/ 与 work/ 目录内写文件，拒绝 " + p)
+        for root in allowed_roots:
+            try:
+                if os.path.commonpath((p, root)) == root:
+                    return
+            except ValueError:
+                continue  # 不同盘符：commonpath 抛 ValueError，等价于越界
+        raise PermissionError(
+            "kauto 沙箱：只允许在 gen/ 与 work/ 目录内写文件，拒绝 " + p)
 
     real_open = builtins.open
 
@@ -134,6 +143,29 @@ def _install_guard():
         return real_open(file, mode, *a, **kw)
 
     builtins.open = guarded_open
+
+    # builtins.open 只盖住了 open(...)。候选还能用 pathlib / io.open / os.open
+    # 直达同一个写动作；container=None 时它们没有任何 OS 级隔离。三个入口
+    # 共用同一个 _check_path，避免"换一个 API 就绕过守卫"。
+    io.open = guarded_open
+    real_os_open = os.open
+    _WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND |
+                    os.O_TRUNC)
+
+    def guarded_os_open(path, flags, *a, **kw):
+        if isinstance(flags, int) and flags & _WRITE_FLAGS:
+            _check_path(path)
+        return real_os_open(path, flags, *a, **kw)
+
+    os.open = guarded_os_open
+    _path_open = pathlib.Path.open
+
+    def _guarded_method(self, mode="r", *a, **kw):
+        if any(ch in str(mode) for ch in ("w", "a", "x", "+")):
+            _check_path(self)
+        return _path_open(self, mode, *a, **kw)
+
+    pathlib.Path.open = _guarded_method
 
     def _deny(what):
         def _f(*a, **kw):

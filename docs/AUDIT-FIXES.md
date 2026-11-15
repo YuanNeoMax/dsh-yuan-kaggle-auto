@@ -743,4 +743,17 @@ GREEN 最小实现：`FAIL_PAT` 改大小写敏感且带 `\b`，新增
 并且连运行器自己打印的 `PASS ... FAIL ...` 这类结果行也要豁免，否则新测试一
 描述旧标记就再次自误报。
 
+## 第十四轮：沙箱守卫的前缀不是路径边界（R65）
+
+| R65 | `engine/kauto/_runner.py:118` 的 `p.startswith(allowed_prefixes)` 把 `.../work_escape` 当授权目录内；`container=None` 时只靠 Python guard，`pathlib.write_text` / `io.open` / `os.open` 又不走 `builtins.open`，候选可写到授权目录外 | `engine/kauto/_runner.py`、`engine/tests/test_sandbox_path_boundary.py` | 改用 `os.path.commonpath` 判真实路径边界；`builtins.open` / `io.open` / `os.open` / `pathlib.Path.open` 共用 `_check_path`；14 项行为断言 + 忠实变异 11 项红 |
+
+### R65：字符串前缀会把同级的 `work_escape` 一起放行
+
+- 发现路径：审 `_runner.py` 候选运行器，核对 `container=None` 无 AppContainer 时 Python guard 是唯一文件写约束。
+- 第一轮红测：`RED_EXIT=1`、`5 项未通过`，关键输出 `FAIL 同名前缀兄弟目录未被写入  (sibling)`、`FAIL 守卫里不再用裸 startswith  (仍用字符串前缀)`。
+- 扩展红测：单独探针 `D:/mumu/_probe_r65_pathlib.py` 输出 `pathlib.write_text OK`、`io.open OK`、`os.open OK`，证明只补 `builtins.open` 仍可绕过；扩展测试 `6 项未通过`。
+- GREEN：`allowed_roots = tuple(os.path.normcase(os.path.abspath(p)) for p in (GEN, WORK))`；`os.path.commonpath((p, root)) == root` 才放行；`io.open = guarded_open`、`os.open = guarded_os_open`、`pathlib.Path.open = _guarded_method`。
+- 忠实变异：`git show HEAD:engine/kauto/_runner.py` 还原旧实现，`MUT_EXIT=1`、`11 项未通过`；`restored byte-identical=true bytes=29971` 后 `RESTORED_EXIT=0`、`全部通过`。
+- 定向测试从 `engine/` 目录跑（相对 `work/demo-comp` 才存在）：`test_sandbox_path_boundary.py`、`test_candidate_env.py`、`test_structural_noleak.py`、`test_rowcontract.py`、`test_oof.py` 全 exit 0。
+- 教训：目录授权是路径集合关系，不是字符串包含；换 API 不是新权限模型，所有写入入口必须共用同一判据。
 Open objectives: (1) 面板重设计继续迭代（m03681/m03794）；(2) 全面审查代码并持续迭代（m03681）；(3) 只做本地提交、不推送 GitHub（m03794）。

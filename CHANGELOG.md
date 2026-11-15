@@ -29,6 +29,12 @@
   标记，并跳过 `PASS` / `OK` / `INFO` / `SKIP` / `全部通过` 结果行；退出码 77、
   非零退出码与真实 Traceback 的语义不变。
 
+- **候选沙箱的写守卫用字符串前缀判断目录边界**：`_runner.py` 原先用
+  `p.startswith(allowed_prefixes)`，授权 `.../work` 时同级的 `.../work_escape`
+  也会通过；`container=None` 没有 AppContainer 时，这道 Python guard 就是唯一
+  的文件守卫。并且 `pathlib.write_text` / `io.open` / `os.open` 不走 `builtins.open`，
+  换个 API 即可绕过。现在按 `os.path.commonpath` 判目录边界，四个写入入口共用
+  同一判据；新增行为级测试真跑候选并覆盖兄弟目录、父目录与授权目录。
 ## [0.3.0] - 2026-11-08
 
 ### 修复

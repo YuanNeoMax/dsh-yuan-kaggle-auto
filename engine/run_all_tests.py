@@ -139,6 +139,7 @@ PROBE = [
     "test_run_deadline_submit.py",
     "test_insights.py",
     "test_runner_failure_markers.py",
+    "test_sandbox_path_boundary.py",
 ]
 
 # 文本判据只认「显式失败标记」，不把普通文案当失败。

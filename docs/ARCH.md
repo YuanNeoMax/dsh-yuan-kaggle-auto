@@ -8,7 +8,7 @@
 一个 DSH 插件：**宿主层只做装配**（面板、工具、路由、可选项安装），
 **所有 Kaggle 与建模语义留在随包分发的 Python 引擎里**。
 
-这个切分不是审美选择，是为了让引擎的 92 项行为测试在插件包装之后依然有效 ——
+这个切分不是审美选择，是为了让引擎的 93 项行为测试在插件包装之后依然有效 ——
 如果业务逻辑长到 TypeScript 里，那些测试就只能测到一个壳。
 
 ## 1. 目录
@@ -32,7 +32,7 @@ dsh-yuan-kaggle-auto/
       icons.ts          8 个手绘 SVG 图标（currentColor 遮罩）
   engine/
     kauto/              引擎源码（25 个模块）—— 唯一业务逻辑所在
-    tests/              97 个测试脚本（92 项注册进 run_all_tests）
+    tests/              98 个测试脚本（93 项注册进 run_all_tests）
     tools/              测试依赖的开发脚本
     fixtures/           合成夹具（demo-comp / dirty-comp / lz-comp）
     work/               夹具的已准备产物（测试需要）
@@ -285,7 +285,7 @@ kaggle_submit { slug, confirm }        tools.ts: submitGate()
 ```bash
 pnpm typecheck        # tsc 两种配置都不许报错
 pnpm test             # vitest 353 项（含真实 spawn 的集成测试）
-pnpm test:engine      # 引擎 92 项（含 SKIP）
+pnpm test:engine      # 引擎 93 项（含 SKIP）
 pnpm build            # lib/index.js + lib/client.js
 pnpm smoke            # 真引擎跑 doctor + list --format json
 ```
