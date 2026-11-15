@@ -8,7 +8,7 @@
 一个 DSH 插件：**宿主层只做装配**（面板、工具、路由、可选项安装），
 **所有 Kaggle 与建模语义留在随包分发的 Python 引擎里**。
 
-这个切分不是审美选择，是为了让引擎的 66 项行为测试在插件包装之后依然有效 ——
+这个切分不是审美选择，是为了让引擎的 91 项行为测试在插件包装之后依然有效 ——
 如果业务逻辑长到 TypeScript 里，那些测试就只能测到一个壳。
 
 ## 1. 目录
@@ -22,7 +22,7 @@ dsh-yuan-kaggle-auto/
     python.ts           解释器探测 + venv 生命周期 + 流式 spawn
     setup.ts            installEngine（建 venv）与 readStatus（体检）
     runner.ts           引擎调用：拼 argv/env → spawn → 三档解析输出
-    tools.ts            23 个 kaggle_* 工具 + 提交双层门
+    tools.ts            27 个 kaggle_* 工具 + 提交双层门
     installer.ts        一键安装可选组件 + 逆序回滚
     routes.ts           面板的 9 条 HTTP 路由 + dsh-auth 守卫
     jobs.ts             作业日志环形缓冲（面板轮询）
@@ -31,8 +31,8 @@ dsh-yuan-kaggle-auto/
       index.tsx         设置面板（React，无 emoji）
       icons.ts          8 个手绘 SVG 图标（currentColor 遮罩）
   engine/
-    kauto/              引擎源码（24 个模块）—— 唯一业务逻辑所在
-    tests/              72 个测试脚本（66 项注册进 run_all_tests）
+    kauto/              引擎源码（25 个模块）—— 唯一业务逻辑所在
+    tests/              97 个测试脚本（91 项注册进 run_all_tests）
     tools/              测试依赖的开发脚本
     fixtures/           合成夹具（demo-comp / dirty-comp / lz-comp）
     work/               夹具的已准备产物（测试需要）
@@ -40,7 +40,7 @@ dsh-yuan-kaggle-auto/
     run_all_tests.py
   lib/                  构建产物（index.js + client.js），不入库
   scripts/              开发脚本（跑引擎测试 / 冒烟）
-  tests/                TypeScript 测试（vitest，43 项）
+  tests/                TypeScript 测试（vitest，353 项）
   docs/                 本文件
 ```
 

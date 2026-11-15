@@ -137,6 +137,7 @@ PROBE = [
     "test_llm_call_model.py",
     "test_multicol_subcheck.py",
     "test_run_deadline_submit.py",
+    "test_insights.py",
 ]
 
 # 只把这些当作真失败信号。

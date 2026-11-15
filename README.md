@@ -11,11 +11,11 @@ LLM 迭代特征工程、融合、校验、提交、读回真实榜分。
 
 一个 **DSH 插件 + 内置 Python 引擎**的组合：
 
-- **插件层**（TypeScript）：配置面板、26 个 `kaggle_*` 工具、状态探测、一键安装可选组件、HTTP 路由。
+- **插件层**（TypeScript）：配置面板、27 个 `kaggle_*` 工具、状态探测、一键安装可选组件、HTTP 路由。
 - **引擎层**（Python，随包分发）：真正干活的确定性流水线 —— 数据下载与切分、特征编码、交叉验证、LLM 候选生成与择优、融合、提交闭环。
 
 两层分开是有意的：建模与 Kaggle 语义留在 Python（那里有完整的行为测试），
-插件只负责装配与暴露。所以引擎的 90 项回归测试在插件包装之后依然有效。
+插件只负责装配与暴露。所以引擎的 91 项回归测试在插件包装之后依然有效。
 
 ## 它解决什么
 
@@ -84,6 +84,7 @@ AI 内部会调 `kaggle_run`，它按
 | `kaggle_submit` | 提交（默认需要 `confirm: true`） |
 | `kaggle_receipt` | 读回执与真实榜分 |
 | `kaggle_run` | 一条命令跑完整链路 |
+| `kaggle_insights` | 离线只读进展洞察：本地产物阶段、指纹/sha 一致性、下一步工具 |
 
 ### 进阶
 
@@ -131,6 +132,8 @@ AI 内部会调 `kaggle_run`，它按
 - **融合相关性过滤 + 验收门**：候选相关性全部 > 0.90 时直接放弃融合；
   融合分数不敌最优单模就删掉产物，不留一个"看起来融合过了"的文件。
 - **行数契约**：候选返回的行数必须与输入对齐，否则判定为结构性错误而不是"预测不准"。
+- **离线进展洞察（insights）**：`kaggle_insights` 只读 `work/<slug>/` 的本地产物，
+  给出当前阶段、submission sha / 特征指纹是否一致、以及带参数的下一步工具；不联网、不需要凭据、不写盘。
 - **AppContainer 文件隔离 / Job Object 资源限制**：Windows 上先 Python 层守卫，
   再用 Job Object 限内存与 CPU，最后用 AppContainer 做原生文件隔离；不可用时**拒绝降级**。
 
@@ -138,7 +141,7 @@ AI 内部会调 `kaggle_run`，它按
 
 ```
 engine/kauto/
-  cli.py          子命令入口（22 个子命令）与各步骤编排
+  cli.py          子命令入口（23 个子命令）与各步骤编排
   kapi.py         Kaggle 语义：状态、提交直连、slug 与节点 id 校验
   prep.py         下载、切分（随机/分层/时间/按组）、schema 推断
   model.py        特征矩阵构建、LightGBM 基线、K 折 CV、submission 生成
@@ -162,6 +165,7 @@ engine/kauto/
   winjob.py       Job Object 资源限制
   ofm.py          our-free-model 转发探测
   runtime.py      线程数等运行时环境
+  insights.py     离线进展洞察：本地产物阶段与一致性（不联网、不写盘）
 ```
 ## 提交为什么需要两次确认
 
@@ -229,8 +233,8 @@ engine/kauto/
 ```bash
 pnpm install
 pnpm typecheck        # tsc
-pnpm test             # vitest（TS 层，350 项）
-pnpm test:engine      # 引擎 Python 回归（90 项）
+pnpm test             # vitest（TS 层，353 项）
+pnpm test:engine      # 引擎 Python 回归（91 项）
 pnpm build            # lib/index.js + lib/client.js + lib/types/*.d.ts
 pnpm smoke            # 用真实引擎跑 doctor + list
 ```

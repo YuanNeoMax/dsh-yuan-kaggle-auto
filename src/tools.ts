@@ -1068,6 +1068,14 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
     },
   })
 
+  make({
+    name: 'kaggle_insights',
+    description:
+      '离线只读进展洞察：汇总本地产物、阶段、指纹/sha 一致性与下一步工具；不联网、不写盘、不消耗提交配额。',
+    parameters: { slug: slugParam.slug },
+    run: async (args) => invoke(deps, ['insights', String(args.slug ?? '')])
+  })
+
   // ── integration ──────────────────────────────────────────────────────────
 
   make({
@@ -1130,7 +1138,7 @@ export function helpPayload(topic: string): ToolResult {
       'kaggle_list / kaggle_info / kaggle_status / kaggle_leaderboard',
       'kaggle_prepare / kaggle_baseline / kaggle_iterate',
       'kaggle_write_sub / kaggle_rules / kaggle_validate / kaggle_submit / kaggle_receipt',
-      'kaggle_run / kaggle_help',
+      'kaggle_run / kaggle_insights / kaggle_help',
     ],
     advanced: [
       'kaggle_solutions / kaggle_blend / kaggle_archive / kaggle_restore / kaggle_oof / kaggle_prune',

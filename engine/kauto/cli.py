@@ -11,6 +11,7 @@
   kauto validate <slug>             用 skill 校验 submission 形状（不评分）
   kauto submit <slug> --yes         真正提交（无 --yes 一律不提交）
   kauto status <slug>              自己的排名/剩余次数（需凭据）
+  kauto insights <slug>           离线进展洞察（只读，不联网）
 """
 from __future__ import annotations
 
@@ -1217,6 +1218,14 @@ def cmd_run(args) -> int:
     return 0
 
 
+def cmd_insights(args) -> int:
+    """离线只读进展洞察：不联网、不写盘、不消耗配额。"""
+    from . import insights
+
+    _p(insights.build(args.slug))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser("kauto", description="本地优先的 Kaggle 自动参赛流水线")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1260,6 +1269,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("slug")
     p.add_argument("--limit", type=int, default=5)
     p.set_defaults(fn=cmd_status)
+    p = sub.add_parser("insights", help="离线只读进展洞察：当前阶段、产物一致性、下一步")
+    p.add_argument("slug")
+    p.set_defaults(fn=cmd_insights)
+
 
     p = sub.add_parser("leaderboard", help="排行榜：榜首、我的名次、奖牌线（需凭据）")
     p.add_argument("slug")

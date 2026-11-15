@@ -2,6 +2,17 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/)；版本语义遵循 [SemVer](https://semver.org/)。
 
+## [Unreleased]
+
+### 新增
+
+- **离线进展洞察 `kaggle_insights` / `kauto insights <slug>`**：只读 `work/<slug>/` 的
+  `meta.json` / `baseline.json` / `iterate.json` / `blend.json` / `submission.csv` /
+  `submission_provenance.json` / `submission_receipt.json` 与预测指纹 sidecar，输出
+  `stage`、`blockers`、`stale_predictions`、`read_errors` 和带参数的 `next_actions`。
+  零联网、零写盘、零配额；单个损坏 JSON 只记 `read_errors`，不拖垮整次诊断。
+  与 `kaggle_status`（远程提交列表）、`kaggle_receipt`（最近一次收据）互补。
+
 ## [0.3.0] - 2026-11-08
 
 ### 修复

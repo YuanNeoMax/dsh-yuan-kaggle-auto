@@ -624,4 +624,36 @@ Py `全部通过`、TS `5 passed`、tsc=0。教训延续 R60：**同一个外部
 入口，守卫和报错翻译都要挂到每条入口上**，不能只做其中一个。
 
 
+## 第十一轮：拓展新功能 —— 离线进展洞察（R62）
+
+| # | 问题 | 位置 | 修法 |
+---|---|---|---|
+| R62 | 跑到一半时没人回答「本地产物齐不齐、指纹/sha 对不对、接着调什么」：`kaggle_status` 看远程提交列表（需联网/凭据），`kaggle_receipt` 只看一张收据，`kaggle_help` 是静态说明 | `engine/kauto/insights.py`（新）/ `engine/kauto/cli.py` / `src/tools.ts` / `docs/superpowers/*` | 新增只读 `insights.build(slug)`、CLI `insights` 子命令、`kaggle_insights` 工具薄封装与 `helpPayload` 索引；行为级红测 13 组 + 工具层 3 条 |
+
+### R62：「只读」和「离线」是行为，不是注释
+
+设计规格 `docs/superpowers/specs/2026-11-15-kaggle-insights-design.md` 与计划
+`docs/superpowers/plans/2026-11-15-kaggle-insights.md` 先落盘，再按 TDD 写红测：
+Python `FAIL insights 模块可导入（ImportError: cannot import name 'insights' from 'kauto'）`；
+TS `Tests 3 failed (3)`（`kaggle_insights 未注册`、非法 slug 未在 spawn 前拦下）。
+
+GREEN：`insights.build()` 用 `kapi.work_dir(slug)` 做消毒，只投影必要键；按
+「未 prepare → notebook-only → 无 baseline → 已出分 → blockers → 无 submission → ready」
+判 `stage`；`submission.csv` sha256_16 与 provenance 比对、预测 sidecar 与 baseline
+指纹比对，坏 JSON 只进 `read_errors`。`cmd_insights` 输出单份 JSON，工具层只透传 argv。
+
+两处环境坑：① `src/tools.ts` 的 `// ── integration ─...─` 注释锚点带一长串 `─`，
+用短锚点匹配导致 `Error: tools integration anchor missing`，工具层接线半途中断；
+② 红测夹具 `Path.write_text()` 在 Windows 把 LF 转成 CRLF，使 `submission.csv` 的
+sha 与 expected 不符，5 项假红 —— 改为 `p.write_bytes(text.encode("utf-8"))` 后 GREEN。
+
+忠实组合变异（字节级备份/恢复）：令 `provenance_matches` 恒真、陈旧指纹不进 blockers，
+并撤回 CLI/工具/注册三处接线 → Python 6 项红（`stage=needs_attention  (ready_to_submit)`）、
+TS 3 项红（`expected [] to deeply equal [ [ 'insights', 'titanic' ] ]`）。恢复后
+Py「全部通过」、TS 3 passed、tsc=0、`MUTANT` 零残留。
+
+教训：诊断工具的价值在「读到什么 → 得出什么结论 → 建议调哪个工具」，只查源码里有没有
+`insights` 这个词是恒绿断言；零联网、只读两条承诺要用 `kapi.run` 零调用守卫与调用前后
+的目录字节快照钉住。
+
 Open objectives: (1) 面板重设计继续迭代（m03681/m03794）；(2) 全面审查代码并持续迭代（m03681）；(3) 只做本地提交、不推送 GitHub（m03794）。
