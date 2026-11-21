@@ -790,4 +790,34 @@ return {"passed": bool(passed) and rc == 0 and fatal is None,
 教训：**两条输出流是不同语义，不是一个字符串的备用来源**。stdout 承载机器判据，stderr 承载诊断与致命原因；桥接层把其中一路丢掉，等于把提交门的解释能力和 fail-closed 判据一起丢掉。
 
 
+## 第十六轮：提交桥接把失败理由藏在 stdout 后面（R67）
+
+| 编号 | 发现 | 影响面 | 修复与证据 |
+| --- | --- | --- | --- |
+| R67 | `engine/kauto/skillbridge.py:453` 的 `text = (out or err).strip()` 把 stdout 与 stderr 二选一；vendor 的 `competition_submit.py` 把提交计划/回执写 stdout，把 blocker、缺凭据、台账 traceback 与 warning 写 stderr | `engine/kauto/submit.py:339-344`、`engine/kauto/cli.py:1185-1188` 打印 `r["output"]` 并按 `r["exit"]` 判定；stdout 有进度时 operator 看不到失败原因 | 两路输出合并进 `output`，保留退出码、`confirmed`、`via` 与直连失败回退前缀；14 项行为断言 + 忠实变异 4 项红 |
+
+### R67：同一句 `(out or err)`，校验和真提交各吞一次
+
+R66 修完 `skillbridge.validate()` 之后，`skillbridge.submit()` 仍有完全相同
+的写法：`out, err, rc = _run(cmd, timeout=600)` 后直接 `text = (out or err).strip()`。
+Vendor 的 `competition_submit.py` 会把 `Confirmed with --yes` / `Submitted as
+submission 42` 写 stdout，把 `error: submissions to this competition are closed`、
+缺凭据、台账写入的 `Traceback (most recent call last)`、`warning: no submissions
+left today` 写 stderr。只要 stdout 非空，stderr 整路消失；调用方把 `output` 当
+解释打印，于是真提交失败后只剩「已提交」文案，看不到 blocker。
+
+红测 `engine/tests/test_submit_bridge_output.py` 真调 `skillbridge.submit(...)`，
+用 `mock.patch.object(skillbridge, "_run", return_value=(out, err, rc))` 注入
+vendor 的两路输出。第一轮 14 项断言里 4 项红：
+`FAIL stderr blocker 保留`、`FAIL stderr traceback 保留`、`FAIL warning stderr 保留`、
+`FAIL submit 不再使用 (out or err) 二选一`。GREEN 把两路分别 strip 后用
+`text = "\n".join(part for part in (out_text, err_text) if part).strip()` 合并，
+不改 `return {"confirmed": confirm, "exit": rc, "output": text[-4000:], "via": "skill_script"}`。
+忠实变异只还原 GREEN 前字节：`mutant bytes=35204 equals_green=false`，
+`MUT_EXIT=1` 且同样 4 项红；`restored byte-identical=true bytes=35572` 后
+`RESTORED_EXIT=0`、`全部通过`。
+
+教训：`validate` 和 `submit` 共用同一个 `_run` 返回约定，但外部脚本把诊断写
+stderr、把进度写 stdout；修一处 `(out or err)` 时要把同类桥接全部查一遍。
+
 Open objectives: (1) 面板重设计继续迭代（m03681/m03794）；(2) 全面审查代码并持续迭代（m03681）；(3) 只做本地提交、不推送 GitHub（m03794）。

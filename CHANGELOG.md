@@ -41,6 +41,13 @@
   都进 `output`，成功文案只在 stdout（或 stdout 为空时的 stderr）中判，
   `FATAL` / `error:` / traceback 形式的 stderr 在 `rc=0` 时也 fail-closed。
 
+- **提交桥接的失败理由不再被 stdout 吞掉**：`skillbridge.submit()` 同样用了
+  `(out or err)`，vendor 的 blocker、凭据错误、台账 traceback 与 warning 写在
+  stderr，而提交计划和成功回执写在 stdout；stdout 非空时 operator 看不到失败
+  原因。现在两路输出都合并进 `output`，退出码、`confirmed`、`via` 与直连失败
+  回退前缀保持原语义。
+
+
 ## [0.3.0] - 2026-11-08
 
 ### 修复

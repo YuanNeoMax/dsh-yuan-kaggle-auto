@@ -450,7 +450,12 @@ def submit(sub_file: Path, slug: str, message: str, confirm: bool,
     if confirm:
         cmd.append("--yes")
     out, err, rc = _run(cmd, timeout=600)
-    text = (out or err).strip()
+    out_text = (out or "").strip()
+    err_text = (err or "").strip()
+    # stdout 是提交计划/回执，stderr 是 blocker / 凭据 / traceback。
+    # `(out or err)` 会在 stdout 有进度输出时把失败原因整路丢掉；
+    # 调用方既打印 output 也按 exit 判定，两路都要留在解释里。
+    text = "\n".join(part for part in (out_text, err_text) if part).strip()
     if direct is not None and not direct.get("ok"):
         text = (f"[直连提交失败，已退回 skill 脚本]\n"
                 f"  direct: {str(direct.get('error'))[:300]}\n" + text)

@@ -15,7 +15,7 @@ LLM 迭代特征工程、融合、校验、提交、读回真实榜分。
 - **引擎层**（Python，随包分发）：真正干活的确定性流水线 —— 数据下载与切分、特征编码、交叉验证、LLM 候选生成与择优、融合、提交闭环。
 
 两层分开是有意的：建模与 Kaggle 语义留在 Python（那里有完整的行为测试），
-插件只负责装配与暴露。所以引擎的 94 项回归测试在插件包装之后依然有效。
+插件只负责装配与暴露。所以引擎的 95 项回归测试在插件包装之后依然有效。
 
 ## 它解决什么
 
@@ -234,7 +234,7 @@ engine/kauto/
 pnpm install
 pnpm typecheck        # tsc
 pnpm test             # vitest（TS 层，353 项）
-pnpm test:engine      # 引擎 Python 回归（94 项）
+pnpm test:engine      # 引擎 Python 回归（95 项）
 pnpm build            # lib/index.js + lib/client.js + lib/types/*.d.ts
 pnpm smoke            # 用真实引擎跑 doctor + list
 ```

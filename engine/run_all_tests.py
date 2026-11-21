@@ -141,6 +141,7 @@ PROBE = [
     "test_runner_failure_markers.py",
     "test_sandbox_path_boundary.py",
     "test_validate_bridge_result.py",
+    "test_submit_bridge_output.py",
 ]
 
 # 文本判据只认「显式失败标记」，不把普通文案当失败。
