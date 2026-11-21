@@ -133,6 +133,43 @@ export function versionProblem(version: string): string | undefined {
   return undefined
 }
 
+/**
+ * Numeric-only version compare (no prerelease semantics needed here):
+ * 0.9.14 vs 0.9 → +1, 0.9.0 vs 0.9.14 → -1.
+ */
+function compareVersionParts(a: string, b: string): number {
+  const pa = a.split(/[.\-+]/).map((p) => parseInt(p, 10)).filter((n) => Number.isFinite(n))
+  const pb = b.split(/[.\-+]/).map((p) => parseInt(p, 10)).filter((n) => Number.isFinite(n))
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (d !== 0) return d
+  }
+  return 0
+}
+
+/** Lowest concrete version a request range can resolve to. */
+function minimumOf(range: string): string | undefined {
+  const raw = range.trim()
+  if (!raw || raw === 'latest' || raw === 'next' || raw === '*') return undefined
+  const m = /^[\^~]?\s*>?=?\s*(v?\d[0-9A-Za-z.\-+]*)/.exec(raw)
+  return m?.[1]?.replace(/^v/, '')
+}
+
+/**
+ * Can the installed copy be kept, i.e. is it at least the request's minimum?
+ *
+ * We deliberately compare against the FLOOR, not semver.satisfies(): an
+ * installed 0.14.2 must not be downgraded to 0.9.x just because the request
+ * says ^0.9. Unknown ranges (latest/next/empty) and unreadable versions keep
+ * the copy (no pointless reinstall); a missing installed version triggers one.
+ */
+export function meetsMinimum(installed: string, range: string): boolean {
+  const min = minimumOf(range)
+  if (!min) return true
+  if (!installed.trim()) return false
+  return compareVersionParts(installed, min) >= 0
+}
+
 function profileDir(profile: string, env: NodeJS.ProcessEnv = process.env): string {
   return join(dshHome(env), 'profiles', profile)
 }
@@ -207,18 +244,25 @@ export async function installCompanion(
   const bundles = manifest?.dsh?.profile?.bundles ?? []
   const declared = manifest?.dependencies?.[packageName]
   const installedDir = join(dir, 'node_modules', ...packageName.split('/'))
-  if (declared && bundles.includes(packageName) && existsSync(installedDir)) {
+  let installedVersion: string | undefined
+  if (existsSync(installedDir)) {
+    try {
+      installedVersion = (JSON.parse(readFileSync(join(installedDir, 'package.json'), 'utf8')) as { version?: string }).version
+    } catch {
+      installedVersion = undefined
+    }
+  }
+  const alreadyInPlace = declared && bundles.includes(packageName) && existsSync(installedDir)
+  if (alreadyInPlace && meetsMinimum(installedVersion ?? '', range)) {
     steps.push({ step: 'manifest', ok: true, detail: 'already declared' })
     steps.push({ step: 'bundles', ok: true, detail: 'already listed' })
     steps.push({ step: 'link', ok: true, detail: installedDir })
-    let version: string | undefined
-    try {
-      version = (JSON.parse(readFileSync(join(installedDir, 'package.json'), 'utf8')) as { version?: string }).version
-    } catch {
-      version = undefined
-    }
-    steps.push({ step: 'verify', ok: true, detail: `已安装 ${version ?? ''}`.trim() })
-    return { ok: true, already: true, steps, version }
+    steps.push({ step: 'verify', ok: true, detail: `已安装 ${installedVersion ?? ''}`.trim() })
+    return { ok: true, already: true, steps, version: installedVersion }
+  }
+  if (alreadyInPlace) {
+    // A stale copy is not "already": let the pnpm step below upgrade it.
+    emit?.({ stream: 'stdout', text: `已安装 ${installedVersion ?? '?'} 低于请求 ${range}，执行升级` })
   }
 
   // ── pnpm add ─────────────────────────────────────────────────────────────

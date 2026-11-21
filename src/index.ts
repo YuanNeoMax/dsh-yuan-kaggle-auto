@@ -214,12 +214,45 @@ export function apply(ctx: Context, config: Record<string, unknown> = {}): void 
     ;(ctx as unknown as { effect?: (fn: () => () => void) => void }).effect?.(() => dispose)
   }
 
-  const prompt = promptText(bridge.settings())
-  const systemPrompt = service<{ addSection?(text: string): () => void }>(ctx, 'systemPrompt')
-  if (prompt && typeof systemPrompt?.addSection === 'function') {
-    const off = systemPrompt.addSection(prompt)
-    ;(ctx as unknown as { effect?: (fn: () => () => void) => void }).effect?.(() => off)
-  }
+  // The host's real API is systemPrompt.section(), not addSection(). Its
+  // function-valued `text` is re-evaluated on every assembly pass, so a
+  // settings edit refreshes the prompt without a remount.
+  const off = registerPromptSection(ctx, bridge.settings)
+  if (off) (ctx as unknown as { effect?: (fn: () => () => void) => void }).effect?.(() => off)
+}
+
+/** Unique section name — must not collide with ego-browser's rules section. */
+const PROMPT_SECTION_NAME = 'yuan-kaggle-auto'
+/** Ascending order; 50 keeps our guidance ahead of ego's order 60. */
+const PROMPT_SECTION_ORDER = 50
+
+/**
+ * Register the Kaggle guidance in the host's systemPrompt service.
+ *
+ * The host's SystemPrompt exposes `section()`, never `addSection()` — the
+ * old call was a ghost API and injected nothing. A function `text` is read
+ * on every assembly, so changing requireConfirm/autoSubmit takes effect
+ * immediately. This mirrors the host's own ego-browser live rules section.
+ * Feature-detected: a host without the service degrades quietly.
+ */
+export function registerPromptSection(
+  ctx: Context,
+  settings: () => Settings,
+): (() => void) | undefined {
+  const systemPrompt = service<{
+    section?(section: {
+      name: string
+      order: number
+      text: (context?: unknown) => string
+    }): () => void
+  }>(ctx, 'systemPrompt')
+  if (!systemPrompt || typeof systemPrompt.section !== 'function') return undefined
+  const dispose = systemPrompt.section({
+    name: PROMPT_SECTION_NAME,
+    order: PROMPT_SECTION_ORDER,
+    text: () => promptText(resolveConfig(settings())),
+  })
+  return typeof dispose === 'function' ? dispose : undefined
 }
 
 /** Everything the tools, routes and panel read from, in one place. */
