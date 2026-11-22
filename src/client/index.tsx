@@ -66,8 +66,25 @@ interface ClientContext {
       mutate(ns: string, ops: Array<{ op: 'set' | 'unset'; path: string[]; value?: unknown }>, expectedRevision?: number): Promise<Result<unknown>>
     }
   }
+  /** Non-strict dotted-service lookup; avoids the remote.settings strict-inject trap. */
+  get?(name: string): unknown
   /** Optional: lets the panel call its own host routes with the session cookie. */
   fetch?(input: string, init?: RequestInit): Promise<Response>
+}
+
+type SettingsService = NonNullable<ClientContext['remote']>['settings']
+
+/**
+ * Accessing ctx.remote.settings directly trips Cordis strict-inject trap
+ * ("cannot get property remote.settings without inject"). The dotted service
+ * must be fetched non-strictly via ctx.get, like dsh-bookmarks does.
+ */
+function settingsService(ctx: ClientContext): SettingsService | undefined {
+  const raw = ctx.get?.('remote.settings')
+  if (!raw || typeof raw !== 'object') return undefined
+  const candidate = raw as Partial<SettingsService>
+  if (typeof candidate.describe !== 'function' || typeof candidate.mutate !== 'function') return undefined
+  return candidate as SettingsService
 }
 
 type Draft = Record<string, string | boolean | number>
@@ -384,8 +401,13 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
     // 没有这层 catch 时它变成一条未处理的 rejection：面板停在 DEFAULTS、
     // 保存按钮把默认值当用户配置写回去的路径都还在，而屏幕上没有任何原因。
     let result: Awaited<ReturnType<NonNullable<typeof ctx.remote>['settings']['describe']>> | undefined
+    const service = settingsService(ctx)
+    if (!service) {
+      setError('设置服务不可用')
+      return
+    }
     try {
-      result = await ctx.remote?.settings.describe()
+      result = await service.describe()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
       return
@@ -452,8 +474,14 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
     const ops: Array<{ op: 'set'; path: string[]; value: unknown }> = []
     for (const field of FIELD_ORDER) ops.push({ op: 'set', path: [field.key], value: settings[field.key] })
     let result: Awaited<ReturnType<NonNullable<typeof ctx.remote>['settings']['mutate']>> | undefined
+    const service = settingsService(ctx)
+    if (!service) {
+      setSaving(false)
+      setError('设置服务不可用')
+      return
+    }
     try {
-      result = await ctx.remote?.settings.mutate(ENTRY_ID, ops, revision)
+      result = await service.mutate(ENTRY_ID, ops, revision)
     } catch (cause) {
       setSaving(false)
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -738,8 +766,8 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
         </div>
       )}
 
-      <div className="divide-y divide-line border-t border-line">
-        <section className="px-4 py-4">
+      <div className="flex flex-col gap-3 px-3 pb-3" data-ykg-sections>
+        <section className="rounded-lg border border-line bg-layer px-4 py-4">
           <SectionTitle
             title="开始"
             note={running ? '有任务在跑，先等它结束或者取消' : '从零到一次提交，按这个顺序点'}
@@ -800,7 +828,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
           )}
         </section>
 
-        <section className="px-4 py-4">
+        <section className="rounded-lg border border-line bg-layer px-4 py-4">
           <SectionTitle
             title="状态"
             note={
@@ -839,7 +867,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
           )}
         </section>
 
-        <section className="px-4 py-4">
+        <section className="rounded-lg border border-line bg-layer px-4 py-4">
           <SectionTitle title="查排行" note="差 0.0005 值得再跑一轮，差 0.05 不如换方向" />
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -883,7 +911,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
 
 
         {/* ── 引擎会话观测：Kaggle CLI 跑模型时的会话原文与节点时间线 ── */}
-        <section className="px-4 py-4 border-t border-line">
+        <section className="rounded-lg border border-line bg-layer px-4 py-4">
           <SectionTitle title="会话观测" note="引擎调用模型的实时记录，只读" />
           <div className="flex flex-wrap items-center gap-2">
             <select
@@ -956,7 +984,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
           )}
         </section>
 
-        <section className="px-4 py-4">
+        <section className="rounded-lg border border-line bg-layer px-4 py-4">
           <SectionTitle
             title="配置"
             note={!writable ? '当前设置只读' : pending.length === 0 ? '改动会立刻用于下一次调用' : pending.length + ' 项待保存'}
@@ -991,7 +1019,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
           这里只会多一个空的「（没有输出）」框 —— 一次失败，两处噪音。
         */}
         {(log.length > 0 || busy !== '' || notice !== '') && (
-          <section className="px-4 py-4">
+          <section className="rounded-lg border border-line bg-layer px-4 py-4">
             <div className="flex items-center gap-2 mb-2 flex-wrap">
               <span className="text-sm text-label font-medium">日志</span>
               {/*
