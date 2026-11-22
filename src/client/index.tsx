@@ -294,8 +294,8 @@ const panelCss = [
   // engine ships the @[30rem]: variant is not something this plugin can
   // know at build time, and a single-column fallback would waste the
   // width the settings dialog actually has.
-  '@container (min-width: 30rem){[data-ykg-actions],[data-ykg-optional]{grid-template-columns:repeat(2,minmax(0,1fr))}[data-ykg-paths]{grid-template-columns:auto 1fr;column-gap:.75rem}[data-ykg-status-row]{grid-template-columns:16px minmax(6rem,8rem) 1fr}}',
-  '@container (min-width: 52rem){[data-ykg-actions]{grid-template-columns:repeat(3,minmax(0,1fr))}}',
+  '@container (min-width: 30rem){[data-ykg-optional]{gap:.75rem}[data-ykg-paths]{grid-template-columns:auto 1fr;column-gap:.75rem}[data-ykg-status-row]{grid-template-columns:16px minmax(6rem,8rem) 1fr}}',
+  '@container (min-width: 52rem){[data-ykg-actions]{gap:.75rem}}',
   '@container (min-width: 24rem){[data-ykg-board-row]{grid-template-columns:auto 1fr;column-gap:.75rem}}',
   '@container (min-width: 40rem){[data-ykg-log]{max-height:20rem}}',
   '[data-ykg-group] > summary{list-style:none;cursor:pointer}',
@@ -772,7 +772,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
             title="开始"
             note={running ? '有任务在跑，先等它结束或者取消' : '从零到一次提交，按这个顺序点'}
           />
-          <div data-ykg-actions className="grid grid-cols-1 gap-2 @[30rem]:grid-cols-2 @[52rem]:grid-cols-3">
+          <div data-ykg-actions className="flex flex-col gap-2">
             {requiredActions.map((action) => (
               <ActionCard
                 key={action.kind}
@@ -789,7 +789,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
           {optionalActions.length > 0 && (
             <div className="mt-3">
               <div className="mb-1.5 text-xs text-muted">可选组件 · 不装也能跑完整条流水线</div>
-              <div data-ykg-optional className="grid grid-cols-1 gap-2 @[30rem]:grid-cols-2">
+              <div data-ykg-optional className="flex flex-col gap-2">
                 {optionalActions.map((action) => (
                   <ActionCard
                     key={action.kind}
@@ -1310,7 +1310,7 @@ function FieldGroup(props: {
       */}
       <div data-ykg-group-body>
         <p className="mb-2 text-xs text-muted break-words">{props.note}</p>
-        <div className="grid grid-cols-1 gap-3 pb-3 pt-1 @[34rem]:grid-cols-2">
+        <div className="flex flex-col gap-3 pb-3 pt-1">
           {props.fields.map((field) => (
             <Field
               key={field.key}
