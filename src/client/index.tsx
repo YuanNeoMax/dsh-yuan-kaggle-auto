@@ -290,6 +290,10 @@ export function registerPanel(ctx: ClientContext): void {
 const panelCss = [
   // The panel measures itself, not the window: the settings dialog is roughly 600px inside a wider shell, so a viewport breakpoint would read the wrong number.
   '[data-ykg-root]{container-type:inline-size}',
+  // The host compiles utility classes at runtime; if flex-col is missing from its
+  // engine the sections/actions render sideways (user m02006). Force the axis
+  // here so the layout never depends on a class the shell may not ship.
+  '[data-ykg-sections],[data-ykg-actions],[data-ykg-optional]{display:flex;flex-direction:column}',
   // Container queries mirrored as plain CSS: whether the host's utility
   // engine ships the @[30rem]: variant is not something this plugin can
   // know at build time, and a single-column fallback would waste the
