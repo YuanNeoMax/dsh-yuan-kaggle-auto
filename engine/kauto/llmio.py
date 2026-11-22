@@ -29,7 +29,7 @@ import urllib.error
 import urllib.request
 import http.client
 
-from . import llm
+from . import llm, observe as _obs
 
 
 def pred_spec_for(metric: str, kind: str) -> str:
@@ -92,13 +92,18 @@ def _consume_sse(resp, on_delta=None, with_diag=False):
 
 
 def llm_call(prompt: str, model: str | None = None, timeout: int | None = None,
-             retries: int = 2, effort: str | None = None) -> str:
+             retries: int = 2, effort: str | None = None,
+             observe: dict | None = None) -> str:
     """调一次推理模型，强制流式。
 
     实测：非流式返回 `content=None` / `RemoteDisconnected`，
     流式稳定拿到 7550~11807 字符。所以这里硬编码 stream=True。
     """
     import os
+
+    # 旁路观测上下文由 iter 调用点透传；写失败一律静默，不影响主流程。
+    t0 = time.time()
+    _ctx = observe or {}
 
     # `llm.resolve` 的第一个位置参数是 explicit_base，不是 model。
     # 旧写法 `llm.resolve(model)` 把模型名当请求地址：宿主 runner.ts 会写
@@ -148,6 +153,12 @@ def llm_call(prompt: str, model: str | None = None, timeout: int | None = None,
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 text, diag = _consume_sse(resp, with_diag=True)
             if text.strip():
+                _obs.record_llm(
+                    (_ctx.get("root") or ""), (_ctx.get("slug") or ""),
+                    (_ctx.get("stage") or ""), (cfg.get("model") or model or ""),
+                    prompt, text, time.time() - t0,
+                    effort=eff, diag=diag, ok=True, node=_ctx.get("node"),
+                )
                 return text
             # 空响应不是"模型没内容"，而是流里什么都没收到 ——
             # 实测过：网关偶发 SSLEOF / 提前关流都会走到这里。
@@ -162,6 +173,12 @@ def llm_call(prompt: str, model: str | None = None, timeout: int | None = None,
             # 网络类错误才需要退避。
             delay = 2 if "空响应" in (last_err or "") else min(30, 5 * (attempt + 1))
             time.sleep(delay)
+    _obs.record_llm(
+        (_ctx.get("root") or ""), (_ctx.get("slug") or ""),
+        (_ctx.get("stage") or ""), (cfg.get("model") or model or ""),
+        prompt, "", time.time() - t0,
+        effort=eff, diag=last_err or last_diag, ok=False, node=_ctx.get("node"),
+    )
     raise RuntimeError(
         f"LLM 调用失败（重试 {retries} 次）：{last_err}"
         + (f"　流诊断：{last_diag}" if last_diag else ""))

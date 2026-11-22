@@ -446,7 +446,9 @@ def iterate(slug: str, rounds: int = 6, model: str | None = None,
         node = journal.new_node("", parent=parent, stage=kind)
         try:
             node.code = extract_code(llm_call(build_prompt(kind, parent, hint),
-                                              model=model, retries=1))
+                                              model=model, retries=1,
+                                              observe={"root": work, "slug": slug,
+                                                       "stage": kind, "node": node.id}))
         except Exception as e:
             node.error = str(e)[:500]
             return {"node": node, "ok": False, "stage": "llm"}

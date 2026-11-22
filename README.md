@@ -160,6 +160,7 @@ engine/kauto/
   leakcheck.py    12 条静态泄漏审查
   llm.py          LLM 通道解析（DSH 网关 / our-free-model / 凭据文件 / ollama）
   llmio.py        流式调用、重试、代码块提取
+  observe.py      LLM 会话旁路落盘（prompt/response/model/耗时 → llm_session.jsonl）
   _runner.py      候选执行：三层隔离、环境变量白名单
   appcontainer.py Windows AppContainer 原生隔离
   winjob.py       Job Object 资源限制

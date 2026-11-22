@@ -75,3 +75,7 @@ engine/*.csv
 
 # 临时测试日志
 .engine-test.*
+
+# 会话观测旁路产物（observe.py 写入 work/<slug>/，从仓库根跑测试时会落 engine/ 根）
+llm_session.jsonl
+engine/llm_session.jsonl

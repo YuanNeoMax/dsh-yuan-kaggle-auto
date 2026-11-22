@@ -142,6 +142,8 @@ export interface HostBridge {
   /** The plugin's one lock table; tools acquire through it. */
   lock: (key: string) => Promise<() => void>
   egoAvailable(): boolean
+  /** Engine work root for the read-only observation routes. */
+  workRoot(): string
   jobs: ReturnType<typeof createJobBoard>
 }
 
@@ -274,6 +276,7 @@ function createBridge(ctx: HostServices & Context, raw: Settings): HostBridge & 
   const bridge: HostBridge & { lastPython?: string } = {
     settings,
     paths,
+    workRoot: () => paths().workRoot,
     jobs,
     lock,
     smokeLock: () => lock('smoke'),

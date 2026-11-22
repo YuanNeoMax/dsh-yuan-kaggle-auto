@@ -25,6 +25,7 @@ import type { EngineStatus } from './setup.ts'
 import type { InstallOutcome } from './installer.ts'
 import { authorizeRequest, hasSignedSession, readSessionSecret, type CredentialReader } from './auth.ts'
 import { SLUG_HINT, isSafeSlug } from './slug.ts'
+import { listSlugs, readObservation } from './observe.ts'
 
 export const BASE = '/api/yuan-kaggle'
 export const STATUS_ROUTE = BASE + '/status'
@@ -36,6 +37,8 @@ export const INSTALL_EGO_ROUTE = BASE + '/install-ego'
 export const LEADERBOARD_ROUTE = BASE + '/leaderboard'
 export const INSTALL_SKILL_ROUTE = BASE + '/install-skill'
 export const JOBS_ROUTE = BASE + '/jobs'
+export const OBSERVE_ROUTE = BASE + '/observe'
+export const OBSERVE_SLUGS_ROUTE = BASE + '/observe/slugs'
 
 export interface RouteRequest {
   method?: string
@@ -85,6 +88,8 @@ export interface RouteBridge {
     not_covered?: string[]
   }>
   egoAvailable(): boolean
+  /** The engine work root; observation files live under <root>/<slug>/. */
+  workRoot(): string
   jobs: JobBoard
 }
 
@@ -435,6 +440,36 @@ export function registerRoutes(
       json(res, 200, result)
     }),
   );
+  // ── 引擎会话观测（只读）──────────────────────────────────────────────
+  // 观测对象是 Kaggle CLI 引擎跑模型时的会话原文与节点时间线，不是 DSH 自身会话。
+  // 数据由引擎侧旁路写到 <workRoot>/<slug>/，这里只读，绝不改动引擎状态。
+  add(
+    OBSERVE_SLUGS_ROUTE,
+    guarded(async (_req, res) => {
+      json(res, 200, { ok: true, slugs: listSlugs(bridge.workRoot()) })
+    }),
+  );
+
+  add(
+    OBSERVE_ROUTE,
+    guarded(async (req, res) => {
+      const query = new URLSearchParams((req.url ?? '').split('?')[1] ?? '')
+      const slug = (query.get('slug') ?? '').trim()
+      if (!slug) {
+        json(res, 400, { ok: false, error: '需要 slug（比赛标识）' })
+        return
+      }
+      if (!isSafeSlug(slug)) {
+        json(res, 400, { ok: false, error: SLUG_HINT })
+        return
+      }
+      const rawSince = Number(query.get('since') ?? '0')
+      const since = Number.isFinite(rawSince) && rawSince > 0 ? Math.floor(rawSince) : 0
+      const state = readObservation(bridge.workRoot(), slug, since)
+      json(res, 200, { ok: true, ...state })
+    }),
+  );
+
   add(
     JOBS_ROUTE,
     guarded(async (_req, res) => {

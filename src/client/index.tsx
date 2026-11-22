@@ -75,6 +75,9 @@ type FieldKind = 'text' | 'number' | 'bool' | 'select' | 'secret'
 type GroupId = 'env' | 'llm' | 'behaviour'
 
 const SECTION_LABEL = 'Kaggle 自动参赛'
+import { summarizeObservation, type ObservationView } from '../observe-view.ts'
+import type { Observation } from '../observe.ts'
+
 const BASE = '/api/yuan-kaggle'
 
 /**
@@ -320,6 +323,15 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
   const [slug, setSlug] = React.useState('')
   const [board, setBoard] = React.useState<{ rows?: BoardRow[]; error?: string } | undefined>(undefined)
   const [boardError, setBoardError] = React.useState('')
+  // ── 引擎会话观测 ──────────────────────────────────────────────────────
+  const [obsSlugs, setObsSlugs] = React.useState<string[]>([])
+  const [obsSlug, setObsSlug] = React.useState('')
+  const [obs, setObs] = React.useState<ObservationView | undefined>(undefined)
+  const [obsError, setObsError] = React.useState('')
+  const [obsFollowing, setObsFollowing] = React.useState(true)
+  const obsCursor = React.useRef(0)
+  const obsRaw = React.useRef<Observation | undefined>(undefined)
+  const obsPollRef = React.useRef<number | undefined>(undefined)
 
   const dirtyRef = React.useRef(false)
   dirtyRef.current = dirty
@@ -592,6 +604,67 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
     }
   }, [ctx, slug])
 
+  // ── 引擎会话观测：只读取引擎旁路落盘的会话原文，绝不改动引擎状态 ──────
+  const fetchObsSlugs = React.useCallback(async () => {
+    if (!ctx.fetch) { setObsError('宿主未提供 fetch，无法读取观测'); return }
+    try {
+      const response = await ctx.fetch(BASE + '/observe/slugs')
+      const payload = (await response.json()) as { ok?: boolean; slugs?: string[]; error?: string }
+      if (!payload.ok) { setObsError(payload.error ?? '读取观测目录失败'); return }
+      const list = payload.slugs ?? []
+      setObsSlugs(list)
+      setObsError('')
+      setObsSlug((current) => (current && list.includes(current)) ? current : (list[0] ?? ''))
+    } catch (cause) {
+      setObsError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }, [ctx])
+
+  const pollObservation = React.useCallback(async (target: string, incremental: boolean) => {
+    if (!ctx.fetch || !target) return
+    try {
+      const since = incremental ? obsCursor.current : 0
+      const response = await ctx.fetch(BASE + '/observe?slug=' + encodeURIComponent(target) + '&since=' + String(since))
+      const payload = (await response.json()) as Observation & { ok?: boolean; error?: string }
+      if (!payload.ok) { setObsError(payload.error ?? '读取会话失败'); return }
+      // 增量只回新事件：按 line 去重后并入缓存，游标绝对递增。
+      const prev = obsRaw.current
+      const events = incremental && prev
+        ? [...prev.events, ...payload.events].filter((e, i, all) => all.findIndex((x) => x.line === e.line) === i)
+        : payload.events
+      const merged: Observation = {
+        ...payload,
+        nodes: incremental && prev ? prev.nodes : payload.nodes,
+        trials: incremental && prev ? prev.trials : payload.trials,
+        events,
+      }
+      obsRaw.current = merged
+      obsCursor.current = events.reduce((max, e) => Math.max(max, e.line), 0)
+      setObs(summarizeObservation(merged))
+      setObsError('')
+    } catch (cause) {
+      setObsError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }, [ctx])
+
+  React.useEffect(() => {
+    void fetchObsSlugs()
+  }, [fetchObsSlugs])
+
+  React.useEffect(() => {
+    const target = obsSlug.trim()
+    if (!target) { setObs(undefined); obsRaw.current = undefined; return }
+    obsCursor.current = 0
+    obsRaw.current = undefined
+    void pollObservation(target, false)
+  }, [obsSlug])  // eslint-disable-line react-hooks/exhaustive-deps
+
+  React.useEffect(() => {
+    if (!obsFollowing || !obsSlug.trim()) return
+    obsPollRef.current = window.setInterval(() => { void pollObservation(obsSlug.trim(), true) }, 2000)
+    return () => { if (obsPollRef.current !== undefined) window.clearInterval(obsPollRef.current) }
+  }, [obsFollowing, obsSlug, pollObservation])
+
   const statusRows = status?.items ?? []
   const ready = status?.ready === true
   const pending = changedFields(saved, draft)
@@ -763,6 +836,80 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
             </div>
           )}
           {boardError !== '' && <p className="text-danger text-sm mt-2 break-words">{boardError}</p>}
+        </section>
+
+
+        {/* ── 引擎会话观测：Kaggle CLI 跑模型时的会话原文与节点时间线 ── */}
+        <section className="px-4 py-4 border-t border-line">
+          <SectionTitle title="会话观测" note="引擎调用模型的实时记录，只读" />
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={obsSlug}
+              onChange={(event) => setObsSlug(event.target.value)}
+              aria-label="观测比赛"
+              className={INPUT_CLASS + ' min-w-0 flex-1 basis-40 mt-0'}
+            >
+              {obsSlugs.length === 0 && <option value="">（没有可观测的比赛）</option>}
+              {obsSlugs.map((item) => <option key={item} value={item}>{item}</option>)}
+            </select>
+            <button
+              type="button"
+              onClick={() => void fetchObsSlugs()}
+              className="rounded-md border border-line px-2.5 py-1.5 text-sm text-label hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              刷新
+            </button>
+            <button
+              type="button"
+              aria-pressed={obsFollowing}
+              onClick={() => setObsFollowing((v) => !v)}
+              className={'rounded-md border px-2.5 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ' +
+                (obsFollowing ? 'border-transparent bg-[var(--dsw-alias-button-primary-fill)] text-[var(--dsw-alias-label-primary-foreground)]' : 'border-line text-label hover:bg-hover')}
+            >
+              {obsFollowing ? '跟随中' : '已暂停'}
+            </button>
+          </div>
+          {obsError !== '' && <p className="text-danger text-sm mt-2 break-words">{obsError}</p>}
+          {obs && (
+            <>
+              <p className="text-label text-sm mt-3 font-medium">{obs.headline}</p>
+              {obs.nodeRows.length > 0 && (
+                <div className="mt-2 divide-y divide-line border-t border-line" data-ykg-obs-nodes>
+                  {obs.nodeRows.map((row) => (
+                    <div key={row.key} className="grid grid-cols-1 gap-y-0.5 py-1.5 text-sm @[24rem]:grid-cols-[1fr_auto] @[24rem]:gap-x-3">
+                      <span className="text-muted break-words">{row.label}</span>
+                      <span className="text-label tabular-nums @[24rem]:text-right">{row.value}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {obs.eventRows.length > 0 && (
+                <div className="mt-3 divide-y divide-line border-t border-line" data-ykg-obs-events>
+                  {obs.eventRows.map((row) => (
+                    <details key={row.key} className="py-2 text-sm">
+                      <summary className="cursor-pointer text-label">
+                        <span className={row.failed ? 'text-danger' : ''}>{row.title}</span>
+                        <span className="text-muted ml-2">{row.meta}</span>
+                      </summary>
+                      <div className="mt-2 space-y-2">
+                        <div>
+                          <div className="text-muted text-xs mb-1">发给模型</div>
+                          <div className="whitespace-pre-wrap break-words text-xs bg-page rounded p-2 max-h-40 overflow-auto">{row.prompt || '（空）'}</div>
+                        </div>
+                        <div>
+                          <div className="text-muted text-xs mb-1">模型输出</div>
+                          <div className="whitespace-pre-wrap break-words text-xs bg-page rounded p-2 max-h-60 overflow-auto">{row.response || (row.failed ? '（调用失败）' : '（空）')}</div>
+                        </div>
+                      </div>
+                    </details>
+                  ))}
+                </div>
+              )}
+              {obs.errors.length > 0 && (
+                <p className="text-warn text-xs mt-2">{obs.errors.join('；')}</p>
+              )}
+            </>
+          )}
         </section>
 
         <section className="px-4 py-4">
