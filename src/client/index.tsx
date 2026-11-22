@@ -1139,6 +1139,7 @@ function PanelHeader(props: {
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 flex-wrap">
           <h3 className="text-label font-medium">Kaggle 自动参赛</h3>
+          <span data-ykg-build className="text-muted text-xs tabular-nums">v0.3.1</span>
           <span className="inline-flex items-center gap-1 rounded-full border border-line-2 px-1.5">
             <span className={toneClass} data-ykg-glyph={glyph} aria-hidden="true" />
             <span className="text-muted text-xs">{label}</span>
