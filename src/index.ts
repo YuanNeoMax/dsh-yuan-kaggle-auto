@@ -17,6 +17,7 @@ import { findPython } from './python.ts'
 import { venvPython } from './paths.ts'
 import { installEngine, readStatus, type EngineStatus } from './setup.ts'
 import { runEngine } from './runner.ts'
+import { readHostModelSelection, type HostModelSelection } from './host-model.ts'
 import { installCompanion, EGO_ENTRY_ID, EGO_PACKAGE, versionProblem, type InstallOutcome } from './installer.ts'
 import { createJobBoard } from './jobs.ts'
 import { registerRoutes, type RouteHost, type RouteRegister } from './routes.ts'
@@ -144,6 +145,8 @@ export interface HostBridge {
   egoAvailable(): boolean
   /** Engine work root for the read-only observation routes. */
   workRoot(): string
+  /** Live input-box model, read fresh at every engine call. */
+  hostModel(): HostModelSelection | undefined
   jobs: ReturnType<typeof createJobBoard>
 }
 
@@ -188,6 +191,7 @@ export function apply(ctx: Context, config: Record<string, unknown> = {}): void 
       return { ok: true as const, python: found.candidate.command }
     },
     subprocess: service<ToolsSpawn>(ctx, 'subprocess'),
+    hostModel: bridge.hostModel,
     egoAvailable: bridge.egoAvailable,
     setup: (force?: boolean) => bridge.setup({ force }),
     acquire: bridge.lock,
@@ -277,6 +281,7 @@ function createBridge(ctx: HostServices & Context, raw: Settings): HostBridge & 
     settings,
     paths,
     workRoot: () => paths().workRoot,
+    hostModel: () => readHostModelSelection(ctx),
     jobs,
     lock,
     smokeLock: () => lock('smoke'),
@@ -346,6 +351,7 @@ function createBridge(ctx: HostServices & Context, raw: Settings): HostBridge & 
         paths: paths(),
         settings: settings(),
         subprocess: service<ToolsSpawn>(ctx, 'subprocess'),
+        hostModel: () => readHostModelSelection(ctx),
       }, { timeoutMs: 120_000 })
       const value = run.value
       if (run.ok && value !== null && typeof value === 'object' && !Array.isArray(value)) {
@@ -381,6 +387,7 @@ function createBridge(ctx: HostServices & Context, raw: Settings): HostBridge & 
           paths: paths(),
           settings: settings(),
           subprocess: service<ToolsSpawn>(ctx, 'subprocess'),
+          hostModel: () => readHostModelSelection(ctx),
         }, {
           // The rehearsal trains LightGBM three times over a 1200-row fixture;
           // measured ~5 s, so ten minutes is a generous ceiling for a slow machine.

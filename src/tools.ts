@@ -18,6 +18,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { Settings } from './config.ts'
 import type { ResolvedPaths } from './paths.ts'
 import { runEngine, type RunResult } from './runner.ts'
+import type { HostModelSelection } from './host-model.ts'
 import { NODE_HINT, SLUG_HINT, isSafeNode, isSafeSlug } from './slug.ts'
 
 export interface ToolDeps {
@@ -28,6 +29,8 @@ export interface ToolDeps {
   subprocess?: undefined | { spawn: Parameters<typeof runEngine>[1]['subprocess'] extends infer T ? T extends { spawn: infer S } ? S : never : never }
   /** Optional ego tool presence, for the assistance hint. */
   egoAvailable: () => boolean
+  /** Live input-box model from the host, read fresh on every engine call. */
+  hostModel?: (() => HostModelSelection | undefined) | undefined
   /** Serialises engine calls that share one slug. */
   acquire: (key: string) => Promise<() => void>
   /** Builds the venv. Absent on hosts that only register tools (no install path). */
@@ -162,6 +165,7 @@ export async function invoke(
       paths: deps.paths(),
       settings: deps.settings(),
       subprocess: deps.subprocess,
+      hostModel: deps.hostModel,
     }, {
       timeoutMs: options.timeoutMs ?? TOOL_TIMEOUT_MS,
       onLine: deps.onLine,

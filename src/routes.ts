@@ -39,6 +39,7 @@ export const INSTALL_SKILL_ROUTE = BASE + '/install-skill'
 export const JOBS_ROUTE = BASE + '/jobs'
 export const OBSERVE_ROUTE = BASE + '/observe'
 export const OBSERVE_SLUGS_ROUTE = BASE + '/observe/slugs'
+export const HOST_MODEL_ROUTE = BASE + '/host-model'
 
 export interface RouteRequest {
   method?: string
@@ -90,6 +91,8 @@ export interface RouteBridge {
   egoAvailable(): boolean
   /** The engine work root; observation files live under <root>/<slug>/. */
   workRoot(): string
+  /** Live input-box model selection from the host, for the panel to display. */
+  hostModel?(): { provider: string; model: string; reasoningEffort?: string } | undefined
   jobs: JobBoard
 }
 
@@ -438,6 +441,16 @@ export function registerRoutes(
       const top = Number(body.top ?? 10)
       const result = await bridge.leaderboard(slug, Number.isFinite(top) ? Math.min(200, Math.max(1, Math.round(top))) : 10)
       json(res, 200, result)
+    }),
+  );
+  // ── 当前输入框模型（只读）────────────────────────────────────────────
+  // 面板显示"正在跟随哪个模型"。值来自宿主 agentDefaultModel，与引擎实际
+  // 使用同一个源；引擎侧每次调用实时读，这里只暴露给面板看。
+  add(
+    HOST_MODEL_ROUTE,
+    guarded(async (_req, res) => {
+      const selection = bridge.hostModel?.()
+      json(res, 200, { ok: true, selection: selection ?? null })
     }),
   );
   // ── 引擎会话观测（只读）──────────────────────────────────────────────

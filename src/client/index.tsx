@@ -329,6 +329,8 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
   const [obs, setObs] = React.useState<ObservationView | undefined>(undefined)
   const [obsError, setObsError] = React.useState('')
   const [obsFollowing, setObsFollowing] = React.useState(true)
+  // ── 当前跟随的输入框模型（宿主 agentDefaultModel）──────────────────────
+  const [hostModel, setHostModel] = React.useState<{ provider: string; model: string; reasoningEffort?: string } | null>(null)
   const obsCursor = React.useRef(0)
   const obsRaw = React.useRef<Observation | undefined>(undefined)
   const obsPollRef = React.useRef<number | undefined>(undefined)
@@ -604,6 +606,22 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
     }
   }, [ctx, slug])
 
+  // ── 当前跟随的输入框模型：与引擎调用同一个源，定时刷新以便用户切换后自动更新 ──
+  const fetchHostModel = React.useCallback(async () => {
+    if (!ctx.fetch) return
+    try {
+      const response = await ctx.fetch(BASE + '/host-model')
+      const payload = (await response.json()) as { ok?: boolean; selection?: { provider: string; model: string; reasoningEffort?: string } | null }
+      if (payload.ok) setHostModel(payload.selection ?? null)
+    } catch { /* 读取失败不影响面板 */ }
+  }, [ctx])
+
+  React.useEffect(() => {
+    void fetchHostModel()
+    const timer = window.setInterval(() => { void fetchHostModel() }, 3000)
+    return () => { window.clearInterval(timer) }
+  }, [fetchHostModel])
+
   // ── 引擎会话观测：只读取引擎旁路落盘的会话原文，绝不改动引擎状态 ──────
   const fetchObsSlugs = React.useCallback(async () => {
     if (!ctx.fetch) { setObsError('宿主未提供 fetch，无法读取观测'); return }
@@ -792,6 +810,12 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
               <dd className="text-label break-all">{status.paths.workRoot}</dd>
               <dt className="text-muted">引擎环境</dt>
               <dd className="text-label break-all">{status.paths.venvDir}</dd>
+              <dt className="text-muted">跟随模型</dt>
+              <dd className="text-label break-all" data-ykg-follow-model>
+                {hostModel
+                  ? hostModel.model + (hostModel.reasoningEffort ? ' · ' + hostModel.reasoningEffort : '')
+                  : '输入框未选择模型，引擎用通道默认'}
+              </dd>
             </dl>
           )}
         </section>

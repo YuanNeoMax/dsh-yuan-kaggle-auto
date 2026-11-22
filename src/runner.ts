@@ -15,6 +15,7 @@ import { spawn } from 'node:child_process'
 import type { ResolvedPaths } from './paths.ts'
 import { engineRootFor } from './paths.ts'
 import type { Settings } from './config.ts'
+import { hostModelEnv, type HostModelSelection } from './host-model.ts'
 
 export interface RunOptions {
   /** Hard kill after this many ms; 0 disables (long tasks like iterate). */
@@ -215,11 +216,16 @@ export async function runEngine(
     settings: Settings
     /** Host subprocess service, when present. */
     subprocess?: { spawn: SpawnLike } | undefined
+    /** Live input-box model from the host, read fresh on every call. */
+    hostModel?: (() => HostModelSelection | undefined) | undefined
   },
   options: RunOptions = {},
 ): Promise<RunResult> {
   const argv = [ctx.python, '-m', 'kauto.cli', ...command]
-  const env = { ...engineEnv(ctx.settings, ctx.paths), ...options.env }
+  // Read the input-box model at CALL time so a user switching models in the
+  // chat box takes effect on the very next engine run. Manual settings win.
+  const hostEnv = ctx.hostModel ? hostModelEnv(ctx.settings, ctx.hostModel()) : {}
+  const env = { ...engineEnv(ctx.settings, ctx.paths), ...hostEnv, ...options.env }
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
   // ## cwd must not be the work root
   //
