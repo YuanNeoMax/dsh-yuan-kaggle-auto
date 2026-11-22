@@ -25,6 +25,7 @@ import * as React from 'react'
 // that has no row in the web client module table and breaks web boot.
 import { DEFAULTS, ENTRY_ID, LLM_PROVIDERS, resolveConfig, type Settings } from '../config-core.ts'
 import { GLYPHS, MARK_SVG, glyphCss, type GlyphName } from './icons.ts'
+import { validateFieldValue } from './field-validation.ts'
 import { summariseBoard, type BoardRow } from './board.ts'
 
 interface Result<T> {
@@ -107,10 +108,10 @@ const FIELD_ORDER: Array<{ key: keyof Settings; label: string; hint: string; kin
   { key: 'sandboxEnabled', label: '候选代码沙箱', hint: '仅 Windows 生效，非 Windows 自动忽略。', kind: 'bool', group: 'behaviour' },
 ]
 
-const GROUPS: Array<{ id: GroupId; title: string; note: string; open: boolean }> = [
-  { id: 'behaviour', title: '行为与安全', note: '提交门、沙箱、迭代上限', open: true },
-  { id: 'llm', title: '模型通道', note: '留空即复用 DSH 已配置的通道', open: false },
-  { id: 'env', title: '运行环境', note: '解释器、venv、工作目录与 CLI', open: false },
+const GROUPS: Array<{ id: GroupId; title: string; note: string; open: boolean; glyph: GlyphName }> = [
+  { id: 'behaviour', title: '行为与安全', note: '提交门、沙箱、迭代上限', open: true, glyph: 'gear' },
+  { id: 'llm', title: '模型通道', note: '留空即复用 DSH 已配置的通道', open: false, glyph: 'bolt' },
+  { id: 'env', title: '运行环境', note: '解释器、venv、工作目录与 CLI', open: false, glyph: 'box' },
 ]
 
 interface StatusItem {
@@ -320,6 +321,9 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
   const [log, setLog] = React.useState<string[]>([])
   const [error, setError] = React.useState('')
   const [notice, setNotice] = React.useState('')
+  // 字段级校验只在失焦后显示：一边打字一边报错是在打断输入，不是在帮忙。
+  const [touched, setTouched] = React.useState<Record<string, boolean>>({})
+  const [saving, setSaving] = React.useState(false)
   const [slug, setSlug] = React.useState('')
   const [board, setBoard] = React.useState<{ rows?: BoardRow[]; error?: string } | undefined>(undefined)
   const [boardError, setBoardError] = React.useState('')
@@ -433,6 +437,17 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
   }, [log])
 
   const save = React.useCallback(async () => {
+    // 保存前把所有数值项标记为已检查，让被跳过的字段也显出错误。
+    const allTouched: Record<string, boolean> = {}
+    for (const field of FIELD_ORDER) allTouched[field.key] = true
+    setTouched(allTouched)
+    for (const field of FIELD_ORDER) {
+      if (validateFieldValue(field.key, draft[field.key]) !== undefined) {
+        setError('有字段超出允许范围，请修正后再保存')
+        return
+      }
+    }
+    setSaving(true)
     const settings = settingsFromDraft(draft)
     const ops: Array<{ op: 'set'; path: string[]; value: unknown }> = []
     for (const field of FIELD_ORDER) ops.push({ op: 'set', path: [field.key], value: settings[field.key] })
@@ -440,13 +455,16 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
     try {
       result = await ctx.remote?.settings.mutate(ENTRY_ID, ops, revision)
     } catch (cause) {
+      setSaving(false)
       setError(cause instanceof Error ? cause.message : String(cause))
       return
     }
     if (!result || !result.ok) {
+      setSaving(false)
       setError(result?.error?.message ?? '保存失败')
       return
     }
+    setSaving(false)
     setDirty(false)
     dirtyRef.current = false
     setSaved(settings)
@@ -459,6 +477,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
   /** Drop the draft back to whatever the host currently holds. */
   const revert = React.useCallback(() => {
     setDraft(draftFrom(saved))
+    setTouched({})
     setDirty(false)
     dirtyRef.current = false
     setNotice('')
@@ -912,6 +931,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
                   {obs.eventRows.map((row) => (
                     <details key={row.key} className="py-2 text-sm">
                       <summary className="cursor-pointer text-label">
+                        <span className="shrink-0 text-muted" data-ykg-glyph={row.failed ? 'warn' : 'ok'} aria-hidden="true" />
                         <span className={row.failed ? 'text-danger' : ''}>{row.title}</span>
                         <span className="text-muted ml-2">{row.meta}</span>
                       </summary>
@@ -947,7 +967,10 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
                 key={group.id}
                 title={group.title}
                 note={group.note}
+                glyph={group.glyph}
                 open={group.open}
+                touched={touched}
+                onTouch={(key) => setTouched((previous) => ({ ...previous, [key]: true }))}
                 fields={FIELD_ORDER.filter((field) => field.group === group.id)}
                 changed={pending.filter((key) => FIELD_ORDER.find((field) => field.key === key)?.group === group.id).length}
                 draft={draft}
@@ -976,7 +999,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
               动画再怎么脉动也是一颗看不见的点。
             */}
             {busy !== '' && <span data-ykg-live className="shrink-0 w-1.5 h-1.5 rounded-full bg-[var(--dsw-alias-button-primary-fill)]" aria-hidden="true" />}
-              <span className="text-muted text-xs min-w-0" aria-live="polite">
+              <span role="status" className="text-muted text-xs min-w-0" aria-live="polite">
                 {busy !== '' ? '运行中' : notice}
               </span>
               <div className="ml-auto flex items-center gap-1">
@@ -1032,8 +1055,8 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
               label="保存"
               variant="primary"
               small
-              busy={false}
-              disabled={!writable || pending.length === 0}
+              busy={saving}
+              disabled={!writable || saving || pending.length === 0}
               onClick={() => void save()}
             />
           </div>
@@ -1220,7 +1243,10 @@ function StatusRow({ item }: { item: StatusItem }): React.ReactElement {
 function FieldGroup(props: {
   title: string
   note: string
+  glyph: GlyphName
   open: boolean
+  touched: Record<string, boolean>
+  onTouch: (key: keyof Settings) => void
   fields: typeof FIELD_ORDER
   changed: number
   draft: Draft
@@ -1241,6 +1267,7 @@ function FieldGroup(props: {
     <details ref={groupRef} data-ykg-group className="group border-t border-line first:border-t-0">
       <summary className="flex items-center gap-2 py-2 px-1 -mx-1 rounded-md hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
         <span data-ykg-chevron className="shrink-0 text-muted" data-ykg-glyph="arrow" aria-hidden="true" />
+        <span className="shrink-0 text-muted" data-ykg-glyph={props.glyph} aria-hidden="true" />
         <span className="shrink-0 text-sm text-label font-medium">{props.title}</span>
         {props.changed > 0 && (
           <span className="shrink-0 rounded-full border border-line-2 px-1.5 text-xs text-label tabular-nums">
@@ -1264,6 +1291,9 @@ function FieldGroup(props: {
               kind={field.kind}
               value={props.draft[field.key] ?? (field.kind === 'bool' ? false : '')}
               disabled={props.disabled}
+              touched={props.touched[field.key] === true}
+              onTouch={() => props.onTouch(field.key)}
+              error={props.touched[field.key] === true ? validateFieldValue(field.key, props.draft[field.key]) : undefined}
               onChange={(value) => props.onChange(field.key, value)}
             />
           ))}
@@ -1284,10 +1314,15 @@ function Field(props: {
   kind: FieldKind
   value: string | boolean | number
   disabled: boolean
+  touched: boolean
+  onTouch: () => void
+  error?: string
   onChange: (value: string | boolean | number) => void
 }): React.ReactElement {
   const id = React.useId()
   const [revealed, setRevealed] = React.useState(false)
+  const errorId = id + '-error'
+  const invalid = props.error !== undefined
 
   if (props.kind === 'bool') {
     return (
@@ -1313,6 +1348,9 @@ function Field(props: {
           id={id}
           value={String(props.value ?? '')}
           disabled={props.disabled}
+          aria-invalid={invalid}
+          aria-describedby={invalid ? errorId : undefined}
+          onBlur={props.onTouch}
           onChange={(event) => props.onChange(event.target.value)}
           className={INPUT_CLASS + ' mt-1'}
         >
@@ -1331,6 +1369,9 @@ function Field(props: {
             disabled={props.disabled}
             autoComplete="off"
             spellCheck={false}
+            aria-invalid={invalid}
+            aria-describedby={invalid ? errorId : undefined}
+            onBlur={props.onTouch}
             onChange={(event) => props.onChange(event.target.value)}
             className={INPUT_CLASS + ' font-mono'}
           />
@@ -1352,6 +1393,9 @@ function Field(props: {
           value={String(props.value ?? '')}
           disabled={props.disabled}
           spellCheck={false}
+          aria-invalid={invalid}
+          aria-describedby={invalid ? errorId : undefined}
+          onBlur={props.onTouch}
           onChange={(event) => {
             // Keep the raw string so a cleared number field stays empty instead
             // of snapping to 0 while the reader is still typing.
@@ -1361,6 +1405,13 @@ function Field(props: {
         />
       )}
       <p className="text-muted text-xs mt-1 break-words">{props.hint}</p>
+      <p
+        data-ykg-field-error
+        id={errorId}
+        className={'min-h-4 mt-0.5 text-xs text-danger break-words ' + (invalid ? '' : 'invisible')}
+      >
+        {props.error ?? ''}
+      </p>
     </div>
   )
 }
