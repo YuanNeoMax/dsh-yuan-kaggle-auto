@@ -296,6 +296,8 @@ const panelCss = [
   '[data-ykg-sections],[data-ykg-actions],[data-ykg-optional]{display:flex;flex-direction:column}',
   // Buttons get justify-content:center from the host reset; without a utility
   // engine compiling justify-start/text-left the card text centers (m02081).
+  // The host reset paints native <button> with an opaque fill; quiet controls must override it (m02297).
+  '[data-ykg-tab],[data-ykg-card],[data-ykg-quiet]{background:transparent}',
   '[data-ykg-card]{justify-content:flex-start;text-align:left}',
   '[data-ykg-card] > span:last-child{flex:1;min-width:0}',
   '[data-ykg-section-title]{display:flex;gap:.5rem;align-items:baseline;flex-wrap:wrap;margin-bottom:.5rem}',
@@ -1571,6 +1573,7 @@ function Button(props: {
   return (
     <button
       type="button"
+      data-ykg-quiet={variant !== 'primary'}
       onClick={props.onClick}
       disabled={props.disabled === true}
       aria-busy={props.busy}
