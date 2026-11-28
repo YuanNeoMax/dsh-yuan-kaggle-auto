@@ -14,13 +14,11 @@ describe('panel: card layout', () => {
     expect(panel).toContain('flex flex-col gap-3')
     expect(panel).not.toContain('<div className="divide-y divide-line border-t border-line">')
   })
-  it('wraps every top-level section in its own rounded bordered surface', () => {
+  it('uses flat hairline-separated sections, no rounded card surfaces', () => {
     const sections = [...panel.matchAll(/<section className="([^"]*)"/g)].map(m => m[1])
     expect(sections.length).toBeGreaterThanOrEqual(6)
     for (const cls of sections) {
-      expect(cls, 'section lacks rounded card: ' + cls).toContain('rounded-lg')
-      expect(cls, 'section lacks border: ' + cls).toContain('border-line')
-      expect(cls, 'section lacks surface: ' + cls).toContain('bg-layer')
+      expect(cls, 'section still has a card surface: ' + cls).not.toMatch(/bg-layer|bg-page|rounded-lg/)
     }
   })
 })

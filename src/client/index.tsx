@@ -299,6 +299,13 @@ const panelCss = [
   '[data-ykg-card]{justify-content:flex-start;text-align:left}',
   '[data-ykg-card] > span:last-child{flex:1;min-width:0}',
   '[data-ykg-section-title]{display:flex;gap:.5rem;align-items:baseline;flex-wrap:wrap;margin-bottom:.5rem}',
+  // OpenCode-style flat layout: hairline-separated sections, no card surfaces;
+  // each config field is one row with label left and control right (user m02112).
+  // Plain CSS because the host utility compiler may not ship these classes (m02006).
+  '[data-ykg-sections] > section + section{border-top:1px solid var(--dsw-elevation-stroke-color)}',
+  '[data-ykg-field]{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;padding:.45rem 0}',
+  '[data-ykg-field-main]{flex:1;min-width:0}',
+  '[data-ykg-field-control]{width:auto;flex-shrink:0;min-width:11rem}',
   // Container queries mirrored as plain CSS: whether the host's utility
   // engine ships the @[30rem]: variant is not something this plugin can
   // know at build time, and a single-column fallback would waste the
@@ -755,7 +762,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
   const optionalActions = ACTIONS.filter((action) => action.optional === true)
 
   return (
-    <div data-ykg-root className="bg-layer border border-line rounded-lg text-label">
+    <div data-ykg-root className="text-label">
       <div className="px-4 pt-4 pb-4">
         <PanelHeader
           ready={ready}
@@ -776,7 +783,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
       )}
 
       <div className="flex flex-col gap-3 px-3 pb-3" data-ykg-sections>
-        <section className="rounded-lg border border-line bg-layer px-4 py-4">
+        <section className="px-4 py-4">
           <SectionTitle
             title="开始"
             note={running ? '有任务在跑，先等它结束或者取消' : '从零到一次提交，按这个顺序点'}
@@ -837,7 +844,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
           )}
         </section>
 
-        <section className="rounded-lg border border-line bg-layer px-4 py-4">
+        <section className="px-4 py-4">
           <SectionTitle
             title="状态"
             note={
@@ -876,7 +883,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
           )}
         </section>
 
-        <section className="rounded-lg border border-line bg-layer px-4 py-4">
+        <section className="px-4 py-4">
           <SectionTitle title="查排行" note="差 0.0005 值得再跑一轮，差 0.05 不如换方向" />
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -920,7 +927,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
 
 
         {/* ── 引擎会话观测：Kaggle CLI 跑模型时的会话原文与节点时间线 ── */}
-        <section className="rounded-lg border border-line bg-layer px-4 py-4">
+        <section className="px-4 py-4">
           <SectionTitle title="会话观测" note="引擎调用模型的实时记录，只读" />
           <div className="flex flex-wrap items-center gap-2">
             <select
@@ -993,7 +1000,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
           )}
         </section>
 
-        <section className="rounded-lg border border-line bg-layer px-4 py-4">
+        <section className="px-4 py-4">
           <SectionTitle
             title="配置"
             note={!writable ? '当前设置只读' : pending.length === 0 ? '改动会立刻用于下一次调用' : pending.length + ' 项待保存'}
@@ -1028,7 +1035,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
           这里只会多一个空的「（没有输出）」框 —— 一次失败，两处噪音。
         */}
         {(log.length > 0 || busy !== '' || notice !== '') && (
-          <section className="rounded-lg border border-line bg-layer px-4 py-4">
+          <section className="px-4 py-4">
             <div className="flex items-center gap-2 mb-2 flex-wrap">
               <span className="text-sm text-label font-medium">日志</span>
               {/*
@@ -1364,23 +1371,36 @@ function Field(props: {
 
   if (props.kind === 'bool') {
     return (
-      <div className="min-w-0 flex items-start gap-3 py-0.5">
-        <div className="min-w-0 flex-1">
+      <div data-ykg-field className="min-w-0">
+        <div data-ykg-field-main>
           <label htmlFor={id} className="block text-sm text-label">
             {props.label}
           </label>
           <p className="text-muted text-xs mt-0.5 break-words">{props.hint}</p>
         </div>
-        <Switch id={id} on={props.value === true} disabled={props.disabled} onChange={props.onChange} />
+        <div data-ykg-field-control className="flex justify-end">
+          <Switch id={id} on={props.value === true} disabled={props.disabled} onChange={props.onChange} />
+        </div>
       </div>
     )
   }
 
   return (
-    <div className="min-w-0">
-      <label htmlFor={id} className="block text-sm text-label">
-        {props.label}
-      </label>
+    <div data-ykg-field className="min-w-0">
+      <div data-ykg-field-main>
+        <label htmlFor={id} className="block text-sm text-label">
+          {props.label}
+        </label>
+        <p className="text-muted text-xs mt-0.5 break-words">{props.hint}</p>
+        <p
+          data-ykg-field-error
+          id={errorId}
+          className={'min-h-4 mt-0.5 text-xs text-danger break-words ' + (invalid ? '' : 'invisible')}
+        >
+          {props.error ?? ''}
+        </p>
+      </div>
+      <div data-ykg-field-control className="min-w-0">
       {props.kind === 'select' ? (
         <select
           id={id}
@@ -1442,14 +1462,7 @@ function Field(props: {
           className={INPUT_CLASS + ' mt-1'}
         />
       )}
-      <p className="text-muted text-xs mt-1 break-words">{props.hint}</p>
-      <p
-        data-ykg-field-error
-        id={errorId}
-        className={'min-h-4 mt-0.5 text-xs text-danger break-words ' + (invalid ? '' : 'invisible')}
-      >
-        {props.error ?? ''}
-      </p>
+      </div>
     </div>
   )
 }
