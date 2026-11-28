@@ -302,6 +302,9 @@ const panelCss = [
   // OpenCode-style flat layout: hairline-separated sections, no card surfaces;
   // each config field is one row with label left and control right (user m02112).
   // Plain CSS because the host utility compiler may not ship these classes (m02006).
+  '[data-ykg-tabs]{display:flex;flex-wrap:wrap}',
+  '[data-ykg-tab]{border-bottom:2px solid transparent;padding:.35rem .75rem}',
+  '[data-ykg-tab][aria-selected=true]{border-bottom-color:var(--dsw-alias-button-primary-fill)}',
   '[data-ykg-sections] > section + section{border-top:1px solid var(--dsw-elevation-stroke-color)}',
   '[data-ykg-field-list]{display:flex;flex-direction:column;gap:.75rem;padding:.25rem 0}',
   '[data-ykg-field]{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;padding:.45rem 0}',
@@ -343,6 +346,17 @@ const panelCss = [
   '  [data-ykg-live]{animation:none;opacity:1}',
   '}',
 ].join('\n')
+type TabKey = 'start' | 'status' | 'board' | 'observe' | 'config' | 'log'
+
+const TAB_ITEMS: { key: TabKey; title: string }[] = [
+  { key: 'start', title: '开始' },
+  { key: 'status', title: '状态' },
+  { key: 'board', title: '查排行' },
+  { key: 'observe', title: '观测' },
+  { key: 'config', title: '配置' },
+  { key: 'log', title: '日志' },
+]
+
 function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
   const [writable, setWritable] = React.useState(true)
   const [revision, setRevision] = React.useState<number | undefined>(undefined)
@@ -369,6 +383,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
   const [obsFollowing, setObsFollowing] = React.useState(true)
   // ── 当前跟随的输入框模型（宿主 agentDefaultModel）──────────────────────
   const [hostModel, setHostModel] = React.useState<{ provider: string; model: string; reasoningEffort?: string } | null>(null)
+  const [activeTab, setActiveTab] = React.useState<TabKey>('start')
   const obsCursor = React.useRef(0)
   const obsRaw = React.useRef<Observation | undefined>(undefined)
   const obsPollRef = React.useRef<number | undefined>(undefined)
@@ -777,6 +792,21 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
         />
       </div>
 
+      <div data-ykg-tabs role="tablist" aria-label="面板页面" className="flex flex-wrap border-b border-line px-4">
+        {TAB_ITEMS.map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            role="tab"
+            data-ykg-tab
+            aria-selected={activeTab === tab.key}
+            onClick={() => setActiveTab(tab.key)}
+            className={'px-3 py-2 text-sm ' + (activeTab === tab.key ? 'text-label' : 'text-muted')}
+          >
+            {tab.title}
+          </button>
+        ))}
+      </div>
       {running && (
         <div className="h-0.5 w-full overflow-hidden bg-layer-2" role="progressbar" aria-label="任务进行中">
           <div data-ykg-progress className="h-full w-1/3 rounded-full bg-[var(--dsw-alias-button-primary-fill)]" />
@@ -784,6 +814,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
       )}
 
       <div className="flex flex-col gap-3 px-3 pb-3" data-ykg-sections>
+        {activeTab === 'start' && (
         <section className="px-4 py-4">
           <SectionTitle
             title="开始"
@@ -844,7 +875,9 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
             </div>
           )}
         </section>
+        )}
 
+        {activeTab === 'status' && (
         <section className="px-4 py-4">
           <SectionTitle
             title="状态"
@@ -883,7 +916,9 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
             </dl>
           )}
         </section>
+        )}
 
+        {activeTab === 'board' && (
         <section className="px-4 py-4">
           <SectionTitle title="查排行" note="差 0.0005 值得再跑一轮，差 0.05 不如换方向" />
           <div className="flex flex-wrap items-center gap-2">
@@ -925,9 +960,10 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
           )}
           {boardError !== '' && <p className="text-danger text-sm mt-2 break-words">{boardError}</p>}
         </section>
-
+        )}
 
         {/* ── 引擎会话观测：Kaggle CLI 跑模型时的会话原文与节点时间线 ── */}
+        {activeTab === 'observe' && (
         <section className="px-4 py-4">
           <SectionTitle title="会话观测" note="引擎调用模型的实时记录，只读" />
           <div className="flex flex-wrap items-center gap-2">
@@ -1000,7 +1036,9 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
             </>
           )}
         </section>
+        )}
 
+        {activeTab === 'config' && (
         <section className="px-4 py-4">
           <SectionTitle
             title="配置"
@@ -1030,12 +1068,13 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
             ))}
           </div>
         </section>
+        )}
 
         {/*
           不再因为 error 而出现：失败提示已经渲染在动作区（role="alert"），
           这里只会多一个空的「（没有输出）」框 —— 一次失败，两处噪音。
         */}
-        {(log.length > 0 || busy !== '' || notice !== '') && (
+        {activeTab === 'log' && (log.length > 0 || busy !== '' || notice !== '') && (
           <section className="px-4 py-4">
             <div className="flex items-center gap-2 mb-2 flex-wrap">
               <span className="text-sm text-label font-medium">日志</span>
@@ -1070,7 +1109,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
               data-ykg-log
               tabIndex={0}
               aria-label="任务日志"
-              className="bg-page border border-line rounded-md px-2.5 py-2 text-xs font-mono leading-relaxed text-label max-h-64 overflow-auto whitespace-pre-wrap break-words focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent @[40rem]:max-h-80"
+              className="px-1 py-2 text-xs font-mono leading-relaxed text-label max-h-64 overflow-auto whitespace-pre-wrap break-words focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent @[40rem]:max-h-80"
             >
               {log.length === 0 ? (busy !== '' ? '（等待输出…）' : '（没有输出）') : log.join('\n')}
             </pre>
@@ -1218,7 +1257,6 @@ function ActionCard(props: {
   onClick: () => void
 }): React.ReactElement {
   const primary = props.action.primary === true
-  const border = primary ? 'border-line-2 bg-layer-2' : 'border-line bg-page'
   return (
     <button
       type="button"
@@ -1227,9 +1265,8 @@ function ActionCard(props: {
       disabled={props.disabled}
       aria-busy={props.busy}
       className={
-        'group flex min-w-0 items-start gap-2 rounded-md border px-3 py-2.5 text-left transition-colors duration-150 ' +
-        'hover:bg-hover disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ' +
-        border
+        'group flex min-w-0 items-start gap-2 px-1 py-2 text-left transition-colors duration-150 ' +
+        'hover:bg-hover disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent'
       }
     >
       <span
@@ -1251,7 +1288,7 @@ function ActionCard(props: {
 /** What a section says before it has anything to say. */
 function EmptyState(props: { title: string; body: string }): React.ReactElement {
   return (
-    <div className="rounded-md border border-line bg-page px-3 py-3">
+    <div className="px-1 py-2">
       <div className="text-sm text-label">{props.title}</div>
       <p className="mt-1 text-xs text-muted break-words">{props.body}</p>
     </div>
