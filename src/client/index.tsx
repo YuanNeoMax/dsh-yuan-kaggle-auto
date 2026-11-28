@@ -303,6 +303,7 @@ const panelCss = [
   // each config field is one row with label left and control right (user m02112).
   // Plain CSS because the host utility compiler may not ship these classes (m02006).
   '[data-ykg-sections] > section + section{border-top:1px solid var(--dsw-elevation-stroke-color)}',
+  '[data-ykg-field-list]{display:flex;flex-direction:column;gap:.75rem;padding:.25rem 0}',
   '[data-ykg-field]{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;padding:.45rem 0}',
   '[data-ykg-field-main]{flex:1;min-width:0}',
   '[data-ykg-field-control]{width:auto;flex-shrink:0;min-width:11rem}',
@@ -1327,7 +1328,7 @@ function FieldGroup(props: {
       */}
       <div data-ykg-group-body>
         <p className="mb-2 text-xs text-muted break-words">{props.note}</p>
-        <div className="flex flex-col gap-3 pb-3 pt-1">
+        <div data-ykg-field-list className="flex flex-col gap-3 pb-3 pt-1">
           {props.fields.map((field) => (
             <Field
               key={field.key}

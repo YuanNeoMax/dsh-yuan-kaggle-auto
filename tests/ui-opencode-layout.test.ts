@@ -28,4 +28,8 @@ describe('panel: OpenCode-style flat layout', () => {
     expect(css).toMatch(/\[data-ykg-field\]\{[^}]*display:flex[^}]*justify-content:space-between/)
     expect(css).toMatch(/\[data-ykg-field-control\]\{[^}]*width:/)
   })
+  it('stacks the field list vertically via injected CSS, not an uncompiled utility', () => {
+    expect(panel).toContain('data-ykg-field-list')
+    expect(css).toMatch(/\[data-ykg-field-list\]\{[^}]*flex-direction:column/)
+  })
 })
