@@ -1074,7 +1074,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
           不再因为 error 而出现：失败提示已经渲染在动作区（role="alert"），
           这里只会多一个空的「（没有输出）」框 —— 一次失败，两处噪音。
         */}
-        {activeTab === 'log' && (log.length > 0 || busy !== '' || notice !== '') && (
+        {activeTab === 'log' && (
           <section className="px-4 py-4">
             <div className="flex items-center gap-2 mb-2 flex-wrap">
               <span className="text-sm text-label font-medium">日志</span>

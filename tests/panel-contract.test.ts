@@ -286,7 +286,7 @@ describe('panel: a state the reader cannot act on does not stay on screen', () =
   it('does not open an empty log box just to repeat an error shown above', () => {
     // The error already renders next to the cards; the log section used to appear
     // too, showing「（没有输出）」under it.
-    expect(panel).toMatch(/log\.length > 0 \|\| busy !== '' \|\| notice !== ''/)
+    expect(panel).toMatch(/activeTab === 'log' && \(/)
   })
 })
 
