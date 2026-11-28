@@ -294,6 +294,11 @@ const panelCss = [
   // engine the sections/actions render sideways (user m02006). Force the axis
   // here so the layout never depends on a class the shell may not ship.
   '[data-ykg-sections],[data-ykg-actions],[data-ykg-optional]{display:flex;flex-direction:column}',
+  // Buttons get justify-content:center from the host reset; without a utility
+  // engine compiling justify-start/text-left the card text centers (m02081).
+  '[data-ykg-card]{justify-content:flex-start;text-align:left}',
+  '[data-ykg-card] > span:last-child{flex:1;min-width:0}',
+  '[data-ykg-section-title]{display:flex;gap:.5rem;align-items:baseline;flex-wrap:wrap;margin-bottom:.5rem}',
   // Container queries mirrored as plain CSS: whether the host's utility
   // engine ships the @[30rem]: variant is not something this plugin can
   // know at build time, and a single-column fallback would waste the
@@ -1183,7 +1188,7 @@ function PanelHeader(props: {
 
 function SectionTitle({ title, note }: { title: string; note: string }): React.ReactElement {
   return (
-    <div className="flex items-baseline gap-2 mb-2 flex-wrap">
+    <div data-ykg-section-title className="flex items-baseline gap-2 mb-2 flex-wrap">
       <div className="text-sm text-label font-medium">{title}</div>
       {note !== '' && <div className="text-muted text-xs min-w-0">{note}</div>}
     </div>
