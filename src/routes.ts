@@ -23,9 +23,18 @@ import type { JobBoard } from './jobs.ts'
 import { readJobSlice } from './jobs.ts'
 import type { EngineStatus } from './setup.ts'
 import type { InstallOutcome } from './installer.ts'
-import { authorizeRequest, hasSignedSession, readSessionSecret, type CredentialReader } from './auth.ts'
+import {
+  authorizeRequest,
+  hasSignedSession,
+  isLoopbackRequest,
+  isTrustedTransport,
+  readSessionSecret,
+  type CredentialReader,
+} from './auth.ts'
 import { SLUG_HINT, isSafeSlug } from './slug.ts'
+import { join } from 'node:path'
 import { listSlugs, readObservation } from './observe.ts'
+import { engineRootFor } from './paths.ts'
 
 export const BASE = '/api/yuan-kaggle'
 export const STATUS_ROUTE = BASE + '/status'
@@ -78,11 +87,11 @@ export interface RouteBridge {
   settings(): { llmProvider: string; llmModel: string; skillBridgeDir: string; requireConfirm: boolean }
   status(): Promise<EngineStatus>
   setup(options?: { force?: boolean; signal?: AbortSignal }): Promise<unknown>
-  installEgo(options?: { version?: string }): Promise<InstallOutcome>
+  installEgo(options?: { version?: string; signal?: AbortSignal }): Promise<InstallOutcome>
   /** Read-only leaderboard probe; returns the engine's JSON verbatim. */
   leaderboard(slug: string, top?: number): Promise<Record<string, unknown>>
-  /** Runs the offline rehearsal; `onLine` receives progress text. */
-  smoke(onLine?: (line: string) => void): Promise<{
+  /** Runs the offline rehearsal; `onLine` receives progress text, `signal` cancels it. */
+  smoke(onLine?: (line: string) => void, signal?: AbortSignal): Promise<{
     ok?: boolean
     steps?: Array<{ step: string; ok: boolean; seconds?: number; error?: string }>
     hint?: string
@@ -201,17 +210,42 @@ export function registerRoutes(
    * rotates it (a new install, a credentials reset) must take effect without
    * a plugin reload, and the read is a map lookup behind one lock.
    */
+  /**
+   * Where the ENGINE actually writes its per-competition directories.
+   *
+   * NOT `bridge.workRoot()`. The engine is handed `KAUTO_ROOT = dirname(workRoot)`
+   * (see runner.ts) and creates `<KAUTO_ROOT>/work/<slug>/`, so the two are the
+   * same directory only while `workRoot` ends in "work". A user who points
+   * `workRoot` at, say, D:/ml/kaggle-work got an observe tab that read a
+   * directory nothing ever writes: no slugs listed, empty timeline, no error —
+   * the panel looked like the engine had produced nothing at all.
+   */
+  const engineWorkRoot = (): string => join(engineRootFor(bridge.workRoot()), 'work')
+
   const trusted = async (req: RouteRequest): Promise<boolean> => {
     if (!hasSignedSession(req, trust)) return false
     const secret = await readSessionSecret(host.credentials)
     if (secret === undefined) {
+      // Degraded mode is real (a host without the credentials service, or a
+      // record shape we do not recognise), but "structural cookie only" is the
+      // exact weakness this module replaced — `looksSigned` checks the SHAPE of
+      // three base64url segments, not an HMAC, so any local process can mint one.
+      // Keep the degraded path for the case it was written for (the single user
+      // at this machine's keyboard) and nothing wider: loopback requests only.
+      // A LAN visitor then arrives with a missing secret and a forged cookie and
+      // is refused here, instead of being able to install packages or spend
+      // Kaggle quota.
+      const transport = isTrustedTransport(req, trust)
+      const loopbackOnly = transport && isLoopbackRequest(req)
       if (!warned) {
         warned = true
         host.onDegraded?.(
-          '读不到宿主 browser-session 凭据，面板路由只能校验 cookie 结构（主机/来源栅栏仍然生效）',
+          loopbackOnly
+            ? '读不到宿主 browser-session 凭据：面板路由退化为「仅本机回环 + cookie 结构」校验'
+            : '读不到宿主 browser-session 凭据，且请求不是本机回环：面板路由拒绝',
         )
       }
-      return true
+      return loopbackOnly
     }
     const result = await authorizeRequest(req, { ...trust, secret })
     return result.ok
@@ -234,7 +268,14 @@ export function registerRoutes(
           json(res, 413, { ok: false, error: error.message, code: 'body-too-large' })
           return
         }
-        const status = error instanceof TypeError ? 400 : 500
+        // 400 is for "the caller sent something wrong", and this handler never
+        // throws TypeError to say that: `readBody` resolves `{}` on bad JSON, so
+        // a TypeError reaching here comes from server-side code (a property read
+        // off a missing row, a bad cast inside a bridge call, a library
+        // internal). Reporting those as 400 told the panel — and anything keyed
+        // on the status — that the client was at fault, and no 5xx ever surfaced
+        // to make the bug visible. Every unclassified failure is a 500.
+        const status = 500
         json(res, status, { ok: false, error: error instanceof Error ? error.message : String(error) })
       }
     };
@@ -353,7 +394,7 @@ export function registerRoutes(
       // the submission shape without touching Kaggle or spending a quota slot.
       background(
         'smoke',
-        async (job) => {
+        async (job, signal) => {
           const status = await bridge.status()
           if (!status.ready) {
             job.push('引擎未就绪：先点「初始化环境」')
@@ -364,7 +405,9 @@ export function registerRoutes(
             return false
           }
           job.push('开始离线演练（prepare → baseline → write-sub → validate）')
-          const result = await bridge.smoke((line) => job.push(line))
+          // `signal` is what makes the panel's 取消 stop the rehearsal instead of
+          // only stopping the polling for it.
+          const result = await bridge.smoke((line) => job.push(line), signal)
           for (const step of result.steps ?? []) {
             job.push((step.ok ? 'OK  ' : 'FAIL') + ' ' + step.step + '  ' + String(step.seconds ?? '?') + 's' + (step.error ? '  ' + step.error : ''))
           }
@@ -387,10 +430,13 @@ export function registerRoutes(
       const body = await readBody(req)
       background(
         'install-ego',
-        async (job) => {
+        async (job, signal) => {
           job.push('安装 dsh-ego-browser（可选组件）')
           const outcome = await bridge.installEgo({
             version: typeof body.version === 'string' && body.version.trim() ? body.version.trim() : undefined,
+            // Without this the cancel button relabelled the job while pnpm kept
+            // installing into the user's profile.
+            signal,
           })
           for (const step of outcome.steps) {
             job.push((step.ok ? 'OK  ' : 'FAIL') + ' ' + step.step + ': ' + (step.detail ?? ''))
@@ -459,7 +505,7 @@ export function registerRoutes(
   add(
     OBSERVE_SLUGS_ROUTE,
     guarded(async (_req, res) => {
-      json(res, 200, { ok: true, slugs: listSlugs(bridge.workRoot()) })
+      json(res, 200, { ok: true, slugs: listSlugs(engineWorkRoot()) })
     }),
   );
 
@@ -478,7 +524,7 @@ export function registerRoutes(
       }
       const rawSince = Number(query.get('since') ?? '0')
       const since = Number.isFinite(rawSince) && rawSince > 0 ? Math.floor(rawSince) : 0
-      const state = readObservation(bridge.workRoot(), slug, since)
+      const state = readObservation(engineWorkRoot(), slug, since)
       json(res, 200, { ok: true, ...state })
     }),
   );

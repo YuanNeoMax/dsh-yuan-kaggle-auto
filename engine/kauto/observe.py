@@ -12,9 +12,19 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
+
+# `record_llm` is called from `ThreadPoolExecutor` workers (iter.iterate runs
+# candidates in parallel, `--parallel` defaults to 3). Reading the file to count
+# lines and then appending is a read-modify-write with no lock: three threads
+# that all see N lines all write N+1, and the incremental reader
+# (`read_events(since_line)` drops `no <= since_line`) then loses every record
+# after the first with that number — silently, because a duplicate looks like a
+# normal line. Serialise the counter and the append together.
+_LINE_LOCK = threading.Lock()
 
 SESSION_FILE = "llm_session.jsonl"
 MAX_TEXT = 20000
@@ -61,25 +71,38 @@ def record_llm(
     """
     if not enabled():
         return
+    # An EMPTY root is not "the current directory". `llm_call` passes
+    # `observe.get("root") or ""`, so every caller that does not thread a work
+    # root (the LLM contract tests, any external user of llm_call) used to write
+    # `llm_session.jsonl` into the PROCESS CWD — one file per invocation, in
+    # whatever directory the engine happened to run from. Nothing to observe
+    # without a competition root, so write nothing.
+    if not str(root or "").strip():
+        return
     try:
         path = session_path(root)
         path.parent.mkdir(parents=True, exist_ok=True)
-        row = {
-            "line": _next_line(path),
-            "ts": int(time.time() * 1000),
-            "slug": str(slug or ""),
-            "stage": str(stage or ""),
-            "model": str(model or ""),
-            "effort": str(effort or "") if effort else None,
-            "prompt": str(prompt or "")[:MAX_TEXT],
-            "response": str(response or "")[:MAX_TEXT],
-            "seconds": round(float(seconds or 0), 3),
-            "diag": str(diag or "")[:1000] if diag else None,
-            "ok": bool(ok),
-            "node": str(node or "") if node else None,
-        }
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        # Count and append under ONE lock: `_next_line` reads the whole file, so
+        # two parallel candidates that both see N lines would both write N+1 and
+        # the incremental reader (which drops `no <= since_line`) would silently
+        # lose the second one.
+        with _LINE_LOCK:
+            row = {
+                "line": _next_line(path),
+                "ts": int(time.time() * 1000),
+                "slug": str(slug or ""),
+                "stage": str(stage or ""),
+                "model": str(model or ""),
+                "effort": str(effort or "") if effort else None,
+                "prompt": str(prompt or "")[:MAX_TEXT],
+                "response": str(response or "")[:MAX_TEXT],
+                "seconds": round(float(seconds or 0), 3),
+                "diag": str(diag or "")[:1000] if diag else None,
+                "ok": bool(ok),
+                "node": str(node or "") if node else None,
+            }
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
     except Exception:
         pass
 

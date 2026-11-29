@@ -47,16 +47,29 @@ export interface TrustOptions {
 
 type HeaderBag = Record<string, string | string[] | undefined>
 
-/** Case-insensitive single-value header read; arrays collapse to their first entry. */
+/**
+ * Case-insensitive header read.
+ *
+ * Arrays are JOINED, not truncated. The host hands `headers` as
+ * `string | string[]`, and a repeated header (or a multi-cookie jar split by the
+ * proxy) arrives as an array — taking `[0]` throws away every entry after the
+ * first, so `readCookie` could not find the session cookie and the panel
+ * answered 401 to a logged-in browser. The previous guard joined with '; ',
+ * which is also the syntax `readCookie` splits on.
+ */
 export function headerValue(headers: HeaderBag, name: string): string | undefined {
-  const direct = headers[name]
-  if (typeof direct === 'string') return direct
-  if (Array.isArray(direct)) return direct[0]
+  const flatten = (value: string | string[] | undefined): string | undefined => {
+    if (typeof value === 'string') return value
+    if (Array.isArray(value)) return value.join('; ')
+    return undefined
+  }
+  const direct = flatten(headers[name])
+  if (direct !== undefined) return direct
   const wanted = name.toLowerCase()
   for (const [key, value] of Object.entries(headers)) {
     if (key.toLowerCase() !== wanted) continue
-    if (typeof value === 'string') return value
-    if (Array.isArray(value)) return value[0]
+    const found = flatten(value)
+    if (found !== undefined) return found
   }
   return undefined
 }
@@ -154,9 +167,25 @@ export function decodeSessionCookie(value: string, secret: Buffer): SessionPaylo
   return payload
 }
 
+/**
+ * Is this hostname literally a loopback address?
+ *
+ * The check used to be `/^127\./` — a PREFIX test, so a name only needs to
+ * START with `127.` to be classified as loopback. `127.0.0.1.attacker.tld`
+ * does, and with an A record pointing at 127.0.0.1 it reaches this server while
+ * a browser sends Host and Origin as that same name — so both the loopback
+ * short-circuit and the same-authority Origin check pass, and the attacker page
+ * is treated as "the host at the keyboard". A hostname is not an IP: it must be
+ * a dotted quad whose four parts are all decimal, and none of them may be empty.
+ */
 function isLoopbackHostname(hostname: string): boolean {
-  const bare = hostname.replace(/^\[|\]$/gu, '')
-  return bare === 'localhost' || bare === '::1' || /^127\./u.test(bare)
+  const bare = hostname.replace(/^\[|\]$/gu, '').toLowerCase()
+  if (bare === 'localhost' || bare === '::1') return true
+  const parts = bare.split('.')
+  if (parts.length !== 4) return false
+  if (!parts.every((part) => /^[0-9]{1,3}$/u.test(part))) return false
+  if (!parts.every((part) => Number(part) <= 255)) return false
+  return parts[0] === '127'
 }
 
 function parseAuthority(value: string | undefined): URL | undefined {
@@ -181,6 +210,23 @@ function isSameAuthorityOrigin(origin: string | undefined, hostUrl: URL): boolea
   return originUrl.host === hostUrl.host
 }
 
+/** A bind address that means "every address on this machine". */
+function isWildcardBind(bind: URL | undefined): boolean {
+  if (bind === undefined) return false
+  const bare = bind.hostname.replace(/^\[|\]$/gu, '')
+  return bare === '0.0.0.0' || bare === '::'
+}
+
+/** True for an IPv4 dotted quad or a bracketed/plain IPv6 literal. */
+function isIpLiteral(hostname: string): boolean {
+  const bare = hostname.replace(/^\[|\]$/gu, '')
+  if (bare.includes(':')) return /^[0-9a-f:.]+$/iu.test(bare)
+  const parts = bare.split('.')
+  return parts.length === 4
+    && parts.every((part) => /^[0-9]{1,3}$/u.test(part))
+    && parts.every((part) => Number(part) <= 255)
+}
+
 /**
  * The transport fence: is this request addressed to us, from us?
  *
@@ -195,13 +241,36 @@ export function isTrustedTransport(req: { headers: HeaderBag }, options: TrustOp
     const parsed = parseAuthority(entry)
     return parsed !== undefined && parsed.host === hostUrl.host
   })
-  if (!isLoopbackHostname(hostUrl.hostname) && !trusted && bind?.host !== hostUrl.host) return false
+  // The host reports its bind address as an address ("192.168.1.5"), never as
+  // an authority ("192.168.1.5:57036"), while a browser's Host header always
+  // carries the port when it is not 80/443. Comparing the two as strings made
+  // every guarded route 401 on exactly the LAN bind this fence exists to allow.
+  const bindMatches = bind !== undefined && bind.hostname === hostUrl.hostname
+  // A wildcard bind ("0.0.0.0" / "::") names no single address, so it can equal
+  // no Host header at all. The shape still safe to admit there is a literal IP:
+  // a rebinding attack reaches this server under a NAME it controls, and it
+  // cannot put an IP literal in Host unless the page really was served from it.
+  const wildcardAddr = isWildcardBind(bind) && isIpLiteral(hostUrl.hostname)
+  if (!isLoopbackHostname(hostUrl.hostname) && !trusted && !bindMatches && !wildcardAddr) return false
   if (headerValue(req.headers, 'sec-fetch-site') === 'cross-site') return false
   const origin = headerValue(req.headers, 'origin')
   // No Origin means a same-origin GET or a non-browser client; the Host fence
   // above already bound the destination, so that is allowed.
   if (origin === undefined) return true
   return isSameAuthorityOrigin(origin, hostUrl)
+}
+
+/**
+ * Was this request addressed to a loopback authority?
+ *
+ * Exported for the degraded path in routes.ts: when no secret can be read the
+ * best available rule is "the machine's own keyboard", and that is exactly what
+ * a loopback Host means. `isTrustedTransport` alone is too wide there — it also
+ * admits a configured LAN bind, where the cookie cannot be verified at all.
+ */
+export function isLoopbackRequest(req: { headers: HeaderBag }): boolean {
+  const hostUrl = parseAuthority(headerValue(req.headers, 'host'))
+  return hostUrl !== undefined && isLoopbackHostname(hostUrl.hostname)
 }
 
 /** Minimal shape of the credentials service we depend on. */

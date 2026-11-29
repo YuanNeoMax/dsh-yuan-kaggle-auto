@@ -206,9 +206,16 @@ def build_matrix(frames: list[pd.DataFrame], train_ref: pd.DataFrame, meta: dict
     if absent:
         feats = [c for c in feats if c not in absent]
         for c in absent:
+            # `dropped` only. It used to go into `degraded` as well, and
+            # `degraded` travels to the next LLM round as
+            # `dataoverview.for_work(degraded=...)`, whose wording is "these
+            # columns collapsed to a constant because the encoding degraded —
+            # reprocess them". The real cause here is that the data source does
+            # not HAVE the column, so telling the model to redo the encoding
+            # sends it after a fix that cannot work instead of dropping the
+            # feature. `dropped_reason` already states the true cause.
             dropped.append(c)
-            degraded.append(c)
-            dropped_reason[c] = "待预测侧没有这一列"
+            dropped_reason[c] = "待预测侧没有这一列（数据源缺列，不是编码问题）"
 
     num, cat, text_coerced = [], [], []
     for c in feats:
@@ -312,6 +319,15 @@ def build_matrix(frames: list[pd.DataFrame], train_ref: pd.DataFrame, meta: dict
             dropped_reason[c] = f"只有 {raw_distinct} 个取值，本身没有信息"
             continue
     cat = [c for c in cat if c not in dropped]
+
+    # Frequency-encoded columns are cat MINUS the ordinal ones. Both lists were
+    # previously `cat`, so every ordinal column was first written with its
+    # frequency (the loop over cat ran before the loop over ordinal and the
+    # ordinal map overwrote it) and then REPORTED as frequency-encoded — in both
+    # `categorical_freq` and baseline.json's `categorical_encoded_as_freq`.
+    # That report is what the next LLM round reads to decide a column's encoding,
+    # so it said "0..1 frequency" about columns that actually carry 0..K-1 ranks.
+    freq_cols = [c for c in cat if c not in ordinal]
     for c in ordinal:
         values = sorted(train_ref[c].astype("string").dropna().unique())
         ordmap[c] = {v: i for i, v in enumerate(values)}
@@ -384,7 +400,7 @@ def build_matrix(frames: list[pd.DataFrame], train_ref: pd.DataFrame, meta: dict
                         inf_fixed.append(c)
 
             m[c] = arr
-        for c in cat:
+        for c in freq_cols:
             # 频次编码。等频列已被移到 ordinal（见上文），它们不在这里编码；
             # 被丢弃的列也已从 cat 里剔除。
             #
@@ -410,7 +426,7 @@ def build_matrix(frames: list[pd.DataFrame], train_ref: pd.DataFrame, meta: dict
     report = {
         "numeric_native": [c for c in num if c not in text_coerced],
         "numeric_from_text": text_coerced,
-        "categorical_freq": [c for c in cat if c not in degraded],
+        "categorical_freq": [c for c in freq_cols if c not in degraded],
         # 频次编码退化（等频）但列本身有信息 -> 改用序数编码保留。
         "categorical_ordinal": list(ordinal),
         "categorical_ordinal_levels": {c: len(ordmap.get(c, {})) for c in ordinal},
@@ -437,6 +453,9 @@ def build_matrix(frames: list[pd.DataFrame], train_ref: pd.DataFrame, meta: dict
         # 后者只能去找数据源）。
         "dropped_all_missing": all_missing,
     }
+    # Third value stays `cat` (every encoded categorical column, ordinal
+    # included): callers use it as "the categorical feature list" for the
+    # fingerprint, not as "the frequency-encoded subset".
     return [m[keep] for m in out], keep, cat, report
 
 
@@ -594,7 +613,10 @@ def run_baseline(slug: str, folds: int = 5, seed: int = 42) -> dict:
         "features_fingerprint": hashlib.sha1(
             "\x1f".join(sorted(feats)).encode("utf-8")
         ).hexdigest()[:16],
-        "categorical_encoded_as_freq": cat[:20],
+        # Only the columns that really carry a 0..1 frequency. `cat` also holds
+        # the ordinal-encoded ones (0..K-1 ranks), and reporting those here told
+        # the next LLM round the opposite of what the matrix contains.
+        "categorical_encoded_as_freq": (col_report.get("categorical_freq") or [])[:20],
         # 列体检：哪些文本列被救成数值、哪些类别列被丢弃以及为什么。
         # 丢弃意味着"这列原来是文本、压完没有区分度"，必须显式暴露，
         # 否则模型少一组特征而分数上看不出来。

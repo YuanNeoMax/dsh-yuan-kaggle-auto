@@ -232,9 +232,13 @@ class Journal:
         self.metric_maximize = d.get("metric_maximize")
         self.children = d.get("children") or {}
         self.nodes = []
+        dropped_ids: set[str] = set()
         for raw in d.get("nodes") or []:
             # `code_in_archive` 不是 Node 字段 —— 先取出来再从 raw 里剔除。
             in_archive = bool(raw.get("code_in_archive"))
+            # Read the id BEFORE the field filter drops anything: it is what the
+            # edge-pruning below needs if this node turns out to be unloadable.
+            raw_id = str(raw.get("id") or "").strip()
             raw = {k: v for k, v in raw.items()
                    if k in Node.__dataclass_fields__}
             # A journal.json that is valid JSON but missing `id`/`code` (a hand
@@ -245,6 +249,16 @@ class Journal:
             try:
                 node = Node(**raw)
             except TypeError:
+                # The node is gone from `self.nodes`, but `self.children` was read
+                # back from the same file verbatim: leaving its edges in place
+                # means a parent points at an id no longer in the tree, and
+                # `leaf_nodes()` / debug walk a structure that does not exist.
+                # Worse, the next `save()` writes only `self.nodes`, so the
+                # dropped node is deleted from disk permanently — "skip one bad
+                # node" silently became "truncate the history".
+                # Prune its edges instead, so the remaining tree is consistent.
+                if raw_id:
+                    dropped_ids.add(raw_id)
                 continue
             # 保存时代码留了引用，读回时补上正文 —— 否则 debug 拿不到父节点代码，
             # `one_child` 的"重复代码检测"也会失效（父代码为空则永远判"有修改"）。
@@ -256,4 +270,15 @@ class Journal:
                 except Exception:
                     pass
             self.nodes.append(node)
+        if dropped_ids:
+            # Drop every edge that names a node this load had to skip, so the
+            # tree that stays in memory matches the one that will be saved.
+            for parent, kids in list(self.children.items()):
+                kept = [k for k in (kids or []) if str(k) not in dropped_ids]
+                if kept:
+                    self.children[parent] = kept
+                else:
+                    self.children.pop(parent, None)
+            for gone in dropped_ids:
+                self.children.pop(gone, None)
         return bool(self.nodes)

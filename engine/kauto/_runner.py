@@ -119,6 +119,10 @@ def _install_guard():
     # 路径边界而不是字符串前缀：/.../work 及格后，/.../work_escape 也曾以
     # 同一个前缀开头。container=None 时这层 Python guard 就是唯一的文件守卫，
     # 前缀判断等于把"授权目录外的同级目录"一起放行。
+    # .tmp (where TEMP/TMP/TMPDIR point, see the env whitelist above) lives
+    # INSIDE gen/, so it needs no entry of its own — commonpath already admits
+    # anything under an allowed root. Kept as a comment so nobody "fixes" the
+    # temp path to somewhere outside gen/ without noticing this guard.
     allowed_roots = tuple(os.path.normcase(os.path.abspath(p)) for p in (GEN, WORK))
 
     def _check_path(path):
@@ -457,6 +461,26 @@ def run(work: Path, code: str, timeout: int = 900, tag: str | None = None,
     # 起不来（找不到解释器/依赖），而漏掉 SYSTEMROOT 会让 _ssl / _socket 的 DLL
     # 加载失败。所以比较时统一转大写，输出时保留原始键名。
     _cand_env = {k: v for k, v in env.items() if k.upper() in _CANDIDATE_ENV_KEYS}
+
+    # TEMP/TMP/TMPDIR must NOT be inherited from the host: the value points at
+    # %LOCALAPPDATA%\\Temp, which is outside every writable root this sandbox
+    # grants, so the candidate's first temp file fails — two different ways:
+    #   • AppContainer: that path is not in the grant list below (only gen/ is
+    #     read-write), giving WinError 5 the moment tempfile opens a handle;
+    #   • the Python-level guard: tempfile.mkstemp() goes through os.open(),
+    #     which the guard now wraps, so an outside-gen write raises
+    #     PermissionError and the whole node is scored buggy.
+    # Both go away by pointing the three keys at a directory INSIDE gen/, which
+    # is already granted read-write and already inside allowed_roots.
+    for _k in [k for k in _cand_env if k.upper() in {"TEMP", "TMP", "TMPDIR"}]:
+        _cand_env.pop(_k, None)
+    _tmp_root = gen / ".tmp"
+    try:
+        _tmp_root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        _tmp_root = gen
+    for _k in ("TEMP", "TMP", "TMPDIR"):
+        _cand_env[_k] = str(_tmp_root)
 
     # ── AppContainer：文件系统级隔离（可绕不过）───────────────────────────
     #

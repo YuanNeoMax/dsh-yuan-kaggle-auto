@@ -85,9 +85,13 @@ export function engineEnv(
   env.KAGGLE_ENABLE_OAUTH = '1'
   const proxy = settings.uploadProxy.trim()
   if (!proxy) {
-    // `NO_PROXY=*` is what got a working refresh past a dead registry proxy.
-    env.NO_PROXY = env.NO_PROXY || '*'
-    env.no_proxy = env.no_proxy || '*'
+    // `NO_PROXY=*` is what got a working refresh past a dead registry proxy — so
+    // it must actually be SET, not merged. `env` is a copy of process.env, so
+    // `env.NO_PROXY || '*'` kept any inherited value ("localhost,127.0.0.1" is
+    // extremely common) and the sentinel never reached the child: the documented
+    // remedy became a no-op on exactly the machines it was written for.
+    env.NO_PROXY = '*'
+    env.no_proxy = '*'
     // These are the variables `requests` checks first on Windows.
     delete env.HTTP_PROXY
     delete env.http_proxy

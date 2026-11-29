@@ -252,10 +252,27 @@ function settingsFromDraft(draft: Draft): Settings {
   return resolveConfig(base)
 }
 
+/**
+ * One comparable spelling for a draft value.
+ *
+ * The editor always writes what the input element gave it — a STRING, including
+ * for numeric fields (keeping the raw text is what lets a reader clear the box
+ * without it snapping to 0). `draftFrom` keeps numbers as numbers. Comparing
+ * those two representations directly made every numeric field permanently
+ * "changed": typing 1 over the existing 1 still reported "1 项未保存" and kept
+ * the save bar up for a save that had nothing to write. Compare the canonical
+ * text instead, and keep booleans as booleans (a switch never yields "false").
+ */
+function editableValue(value: string | number | boolean | undefined): string | boolean {
+  return typeof value === 'boolean' ? value : String(value ?? '')
+}
+
 /** The fields whose draft value differs from what the host currently holds. */
 function changedFields(saved: Settings, draft: Draft): string[] {
   const stored = draftFrom(saved)
-  return FIELD_ORDER.filter((field) => stored[field.key] !== draft[field.key]).map((field) => field.key)
+  return FIELD_ORDER
+    .filter((field) => editableValue(stored[field.key]) !== editableValue(draft[field.key]))
+    .map((field) => field.key)
 }
 
 export function registerPanel(ctx: ClientContext): void {
@@ -489,10 +506,17 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
   }, [load, refreshStatus])
 
   // A log that does not follow its own tail is a log nobody scrolls.
+  //
+  // `log` alone is not enough: the <pre> lives inside the log tab, so while the
+  // reader is on another tab every line arrives with logRef.current === null and
+  // the scroll is skipped. Switching to the tab later did not re-run the effect,
+  // so a finished job opened at scrollTop 0 — the oldest retained line, with no
+  // further output coming to correct it. Depending on the tab makes the newly
+  // mounted node get its tail.
   React.useEffect(() => {
     const node = logRef.current
     if (node) node.scrollTop = node.scrollHeight
-  }, [log])
+  }, [log, activeTab])
 
   const save = React.useCallback(async () => {
     // 保存前把所有数值项标记为已检查，让被跳过的字段也显出错误。
@@ -560,11 +584,28 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
       return
     }
     try {
-      await ctx.fetch(BASE + '/job/cancel', {
+      const response = await ctx.fetch(BASE + '/job/cancel', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ id }),
       })
+      // The route answers 200 { ok: true, cancelled } even when nothing was
+      // stopped: `jobs.cancel` returns false for an unknown id or a job that
+      // already finished. Reporting that as "[已请求取消]" told the reader a
+      // long child had been halted while it kept running to completion.
+      const payload = (await response.json().catch(() => ({}))) as { ok?: boolean; cancelled?: boolean; error?: string }
+      if (response.status === 401) {
+        setError('会话已失效，无法取消任务；刷新页面后再试')
+        return
+      }
+      if (payload.ok === false) {
+        setError(payload.error ?? '取消请求未被接受')
+        return
+      }
+      if (payload.cancelled !== true) {
+        setError('任务已经结束或已被宿主回收，没有可取消的进程')
+        return
+      }
       setLog((previous) => [...previous, '[已请求取消]'])
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -608,12 +649,18 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
         // legitimately takes minutes.
         let offset = 0
         let settled = false
+        // A failed poll is not a timeout. Without this flag the `!settled`
+        // branch below rewrote the real cause ("no such job: …") with the
+        // 20-minute sentence, pointing the reader at waiting or cancelling a
+        // job that no longer exists on the host.
+        let failed = false
         for (let tick = 0; tick < 2400; tick += 1) {
           await new Promise((resolve) => setTimeout(resolve, 500))
           if (!mountedRef.current) return
           const poll = await ctx.fetch(BASE + '/job?id=' + encodeURIComponent(jobId) + '&offset=' + offset)
           const payload = (await poll.json()) as JobPayload
           if (!payload.ok) {
+            failed = true
             setError(payload.error ?? '任务查询失败')
             break
           }
@@ -631,7 +678,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
         }
         // 循环用尽却没有 done：以前这里什么都不说，转圈消失、日志停住，
         // 读者只知道「没动静了」，不知道任务还在宿主上跑。
-        if (!settled && mountedRef.current) {
+        if (!settled && !failed && mountedRef.current) {
           setError('已经轮询 20 分钟仍未结束；任务可能还在宿主上运行，可以重新打开面板查看日志，或点「取消任务」。')
         }
       } catch (cause) {
@@ -733,12 +780,12 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
       const events = incremental && prev
         ? [...prev.events, ...payload.events].filter((e, i, all) => all.findIndex((x) => x.line === e.line) === i)
         : payload.events
-      const merged: Observation = {
-        ...payload,
-        nodes: incremental && prev ? prev.nodes : payload.nodes,
-        trials: incremental && prev ? prev.trials : payload.trials,
-        events,
-      }
+      // The server re-reads journal.json and iterate.json in full on every poll,
+      // so `payload.nodes`/`payload.trials` are always the CURRENT tree. Keeping
+      // the cached copies here froze both tables at the moment the tab opened:
+      // new nodes never appeared and the headline CV never moved, while only the
+      // event list grew. Only the events need merging (they are incremental).
+      const merged: Observation = { ...payload, events }
       obsRaw.current = merged
       obsCursor.current = events.reduce((max, e) => Math.max(max, e.line), 0)
       setObs(summarizeObservation(merged))
@@ -860,22 +907,6 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
               <span className="text-muted text-xs min-w-0">
                 取消只停调度；已经在跑的子进程会走完当前这一步。
               </span>
-            </div>
-          )}
-          {/*
-            失败提示放在**触发它的地方**。原来只在底部日志区渲染，而动作卡片在页面顶部：
-            点「体检」失败后用户的视线停在按钮上，得先滚到最下面才知道为什么没反应。
-            这里只保留这一处 role="alert" —— 同样的话两处渲染会被读屏念两遍。
-          */}
-          {error !== '' && (
-            <div role="alert"
-              tabIndex={0}
-              aria-label="操作失败原因"
-              ref={errorRef}
-              className="mt-3 flex items-start gap-2 rounded-md border border-line-2 px-2.5 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              <span className="shrink-0 mt-0.5 text-danger" data-ykg-glyph="warn" aria-hidden="true" />
-              <span className="text-danger text-sm break-words min-w-0">{error}</span>
             </div>
           )}
         </section>
@@ -1089,9 +1120,15 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
               动画再怎么脉动也是一颗看不见的点。
             */}
             {busy !== '' && <span data-ykg-live className="shrink-0 w-1.5 h-1.5 rounded-full bg-[var(--dsw-alias-button-primary-fill)]" aria-hidden="true" />}
-              <span role="status" className="text-muted text-xs min-w-0" aria-live="polite">
-                {busy !== '' ? '运行中' : notice}
-              </span>
+              {/*
+                Only the live state lives here. The outcome sentence (已保存 /
+                任务完成 / 任务未通过) is rendered once, outside the tabs, so a
+                reader on another tab sees it too — keeping a copy here would
+                announce the same words twice.
+              */}
+              {busy !== '' && (
+                <span role="status" className="text-muted text-xs min-w-0" aria-live="polite">运行中</span>
+              )}
               <div className="ml-auto flex items-center gap-1">
                 <Button
                   label="复制"
@@ -1122,6 +1159,35 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
           </section>
         )}
       </div>
+
+      {/*
+        失败与成功的结论放在**最后一个页签之外**。
+        这里曾经只在「开始」页渲染 role="alert"：于是在「配置」页点保存、
+        或任务在「日志」页轮询失败时，屏幕上什么都没有——横幅挂在读者并不
+        在的那一页上，保存条只是不再变化，看起来就是「点了没反应」。
+        同理 notice（已保存 / 任务完成 / 任务未通过）原来只渲染在日志页，
+        而那三件事恰恰发生在开始页和配置页。
+        仍然只有一处 role="alert" 与一处 aria-live 结论行：同一句话两处渲染
+        会被读屏念两遍。
+      */}
+      {(error !== '' || notice !== '') && (
+        <div className="px-3 pb-3" data-ykg-feedback>
+          {error !== '' && (
+            <div role="alert"
+              tabIndex={0}
+              aria-label="操作失败原因"
+              ref={errorRef}
+              className="mt-1 flex items-start gap-2 rounded-md border border-line-2 px-2.5 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <span className="shrink-0 mt-0.5 text-danger" data-ykg-glyph="warn" aria-hidden="true" />
+              <span className="text-danger text-sm break-words min-w-0">{error}</span>
+            </div>
+          )}
+          {error === '' && notice !== '' && (
+            <p role="status" aria-live="polite" className="mt-1 text-sm text-label break-words">{notice}</p>
+          )}
+        </div>
+      )}
 
       {/*
         按 pending 而不是 dirty 决定是否出现：dirty 只说明"用户动过草稿"，

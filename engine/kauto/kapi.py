@@ -63,7 +63,15 @@ class KaggleError(RuntimeError):
 #
 # Kaggle 的比赛标识实际形如 titanic、house-prices-advanced-regression-techniques、
 # playground-series-s4e1，全部落在 [A-Za-z0-9_-] 里，所以白名单是最稳的判据。
-_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")
+#
+# `$\Z` rather than `$`: `$` also matches just before a trailing newline, so
+# `safe_slug("titanic\n")` was ACCEPTED and returned unchanged. The host and the
+# model both hand slugs over as JSON strings, where a trailing "\n" is invisible —
+# the result was a work directory literally named "titanic\n" (distinct from
+# "titanic", so its products never matched) and a kaggle argv carrying the
+# newline. The whole point of this whitelist is "the value checked is the value
+# used", which the trailing-newline hole broke.
+_SLUG_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
 
 SLUG_HINT = "slug 只能由字母、数字、连字符与下划线组成，1-80 字符（例如 titanic）"
 
@@ -92,7 +100,8 @@ def work_dir(slug: object) -> Path:
 # 与 `oof --node` 的值来自命令行/工具参数，是外部输入。archive/<node>/ 是它
 # 直接拼出来的路径，所以这里和 slug 一样要有白名单：`--node ../../x` 会把
 # 归档写到工作目录之外，`--node --force` 会被 argparse 当成开关。
-_NODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+# Same trailing-newline trap as _SLUG_RE above (`$` vs `\Z`).
+_NODE_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 
 NODE_HINT = "节点 id 只能由字母、数字、连字符与下划线组成，1-64 字符（见 journal.json）"
 
@@ -579,11 +588,25 @@ def list_competitions(search: str = "", limit: int = 20) -> list[dict]:
         search_args = []
     size_args = ["--page-size", str(int(limit))] if limit else []
 
+    # Failures are RE-RAISED, not swallowed. The previous version caught
+    # KaggleError from both attempts and returned [], which made every caller
+    # read "the CLI could not run" as "there are no competitions":
+    #   · `kauto doctor`'s `except Exception` branch (the one that explains the
+    #     SSL/proxy trap and fills `proxy_note`) became unreachable dead code;
+    #   · `entered_state()` reported "not in the list" for a slug it never got
+    #     to look up, sending the user to fix a slug that was fine.
+    # One attempt failing is still fine — the other format is a real fallback —
+    # so only "both formats failed" propagates, with the first error as the
+    # explanation.
+    first_error: Exception | None = None
+    csv_ok = False
     rows: list[dict] = []
     try:
         raw = run(["competitions", "list", "-v", *search_args, *size_args], timeout=120)
         rows = _parse_competition_csv(raw)
-    except KaggleError:
+        csv_ok = True
+    except KaggleError as exc:
+        first_error = exc
         rows = []
 
     if not rows:
@@ -592,8 +615,18 @@ def list_competitions(search: str = "", limit: int = 20) -> list[dict]:
         try:
             raw = run(["competitions", "list", "--format", "json", *search_args, *size_args], timeout=120)
             rows = _parse_competition_json(raw)
-        except KaggleError:
-            rows = []
+            first_error = None          # 第二种格式成功 = 调用本身没问题
+        except KaggleError as exc:
+            if first_error is None:
+                first_error = exc
+
+    # Raise only when NEITHER format produced a usable answer. A CSV call that
+    # ran fine but matched nothing is "no competitions", not an error — and on
+    # kaggle 1.8.x the JSON fallback ALWAYS fails ("unrecognized arguments"), so
+    # keying the raise on the fallback alone would have turned every empty search
+    # into an exception. `csv_ok` is what separates the two cases.
+    if not rows and not csv_ok and first_error is not None:
+        raise first_error
 
     return rows[:limit] if limit else rows
 
@@ -606,8 +639,33 @@ def _parse_competition_csv(raw: str) -> list[dict]:
     text = (raw or "").strip()
     if not text:
         return []
-    # 版本过旧时 CLI 会先打一行 Warning，跳过它再找表头。
-    lines = [ln for ln in text.splitlines() if not ln.startswith("Warning:")]
+    # 版本过旧时 CLI 会先打 Warning，跳过它再找表头。
+    #
+    # 那条告警是**三行**（"Warning: Looks like you're using an outdated kaggle
+    # version / (installed: 1.8.4), please consider upgrading / latest version
+    # (1.8.x)."），而 `run()` 把 stderr 拼在 stdout 后面 —— 只跳过第一行会让后两行
+    # 被 DictReader 当成一条比赛记录，于是 `{'ref': '(installed: 1.8.4)', ...}`
+    # 混进结果，按 ref 比对的调用方（entered_state）就被污染了，而且因为结果非空
+    # 不会再触发 JSON 回退。所以整块告警要一起跳过：从第一行 Warning: 起，到
+    # 第一个看起来像表头的行（含逗号且首列为 ref 或 ref 前面都是告警文字）为止。
+    raw_lines = text.splitlines()
+    lines: list[str] = []
+    skipping_warning = False
+    for ln in raw_lines:
+        if ln.startswith("Warning:"):
+            skipping_warning = True
+            continue
+        if skipping_warning:
+            # 告警的续行形如 "(installed: 1.6.17), please consider upgrading to the
+            # latest version" —— **也带逗号**，所以不能拿"含逗号"当表头判据（那样
+            # 续行会被当成一条比赛记录）。表头的真判据是首列名为 ref：
+            # kaggle 1.8 的 `-v` 输出是 "ref,deadline,reward,title,teamCount,…"。
+            stripped = ln.strip().strip('"').lower()
+            is_header = stripped.startswith("ref,") or stripped == "ref"
+            if not is_header:
+                continue
+            skipping_warning = False
+        lines.append(ln)
     if not lines:
         return []
     reader = _csv.DictReader(_io.StringIO("\n".join(lines)))

@@ -684,10 +684,18 @@ def _parse_submissions(raw: str) -> list[dict]:
     text = (raw or "").strip()
     if not text:
         return []
+    # Skip the CLI's version warning WITHOUT matching on the word "date":
+    # the warning reads "Looks like you're using an outdated kaggle version",
+    # and "outdated" contains "date" — so the warning line itself matched, became
+    # the header, and DictReader split each real record into two junk keys
+    # ("Warning: ..." and "please consider upgrading..."). publicScore/status
+    # then never resolved and every status query silently answered garbage.
+    # The header is identified by its FIRST column name instead.
     lines = text.splitlines()
     header_idx = None
-    for i, ln in enumerate(lines[:5]):
-        if "," in ln and ("fileName" in ln or "date" in ln or "publicScore" in ln):
+    for i, ln in enumerate(lines[:8]):
+        first = ln.split(",")[0].strip().strip('"').lower()
+        if first in ("filename", "ref", "date", "publicscore"):
             header_idx = i
             break
     if header_idx is None:

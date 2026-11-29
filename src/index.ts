@@ -128,11 +128,11 @@ export interface HostBridge {
     onLine?: (line: { stream: string; text: string }) => void
     signal?: AbortSignal
   }): Promise<unknown>
-  installEgo(options?: { version?: string }): Promise<InstallOutcome>
+  installEgo(options?: { version?: string; signal?: AbortSignal }): Promise<InstallOutcome>
   /** Read-only leaderboard probe for the panel; resolves the engine's JSON. */
   leaderboard(slug: string, top?: number): Promise<Record<string, unknown>>
   /** Offline rehearsal: real pipeline against a bundled fixture, no quota spent. */
-  smoke(onLine?: (line: string) => void): Promise<{
+  smoke(onLine?: (line: string) => void, signal?: AbortSignal): Promise<{
     ok?: boolean
     steps?: Array<{ step: string; ok: boolean; seconds?: number; error?: string }>
     hint?: string
@@ -201,7 +201,13 @@ export function apply(ctx: Context, config: Record<string, unknown> = {}): void 
   if (server && typeof server.register === 'function') {
     // The host registrar takes `{ path, handler }`, not `(path, handler)` —
     // see RouteRegister in routes.ts for the reference.
-    const register: RouteRegister = (options) => { server.register?.(options) }
+    //
+    // Its return value MUST be passed through: it is the per-route disposer, and
+    // a block-bodied arrow that drops it leaves routes.ts's `disposers` list
+    // empty forever. The teardown then unregisters nothing, so after a plugin
+    // reload the old handlers keep answering (and mutating) against a dead
+    // bridge — the reload looks clean while two copies of every route run.
+    const register: RouteRegister = (options) => server.register?.(options)
     // The guard needs the server's own identity, not a hard-coded 127.0.0.1:
     // the host may bind a LAN address, and the cookie the browser presents is
     // keyed on the authority it actually used. Reading them here means one
@@ -325,7 +331,17 @@ function createBridge(ctx: HostServices & Context, raw: Settings): HostBridge & 
         }
         const version = requested || settings().egoVersion
         const outcome = await installCompanion(
-          { spec: `${EGO_PACKAGE}@${version}`, entryId: EGO_ENTRY_ID, packageName: EGO_PACKAGE },
+          {
+            spec: `${EGO_PACKAGE}@${version}`,
+            entryId: EGO_ENTRY_ID,
+            packageName: EGO_PACKAGE,
+            // Same reasoning as `setup`: a cancelled install must abort the
+            // package manager, or the child keeps writing into the profile after
+            // the panel has already reported the job as finished. The signal
+            // travels on the request (InstallRequest.signal), not as an extra
+            // argument.
+            signal: options.signal,
+          },
           service<NonNullable<HostServices['loader']>>(ctx, 'loader'),
           undefined,
           process.platform,
@@ -364,7 +380,7 @@ function createBridge(ctx: HostServices & Context, raw: Settings): HostBridge & 
         stderr: run.stderr.trim().slice(-800) || undefined,
       }
     },
-    smoke: async (onLine?: (line: string) => void) => {
+    smoke: async (onLine?: (line: string) => void, signal?: AbortSignal) => {
       // Reuses `runEngine` so the rehearsal travels the same path a real run
       // does (same interpreter, same env contract, same cwd rule). A smoke test
       // that spawns differently from production would prove nothing about it.
@@ -393,6 +409,11 @@ function createBridge(ctx: HostServices & Context, raw: Settings): HostBridge & 
           // measured ~5 s, so ten minutes is a generous ceiling for a slow machine.
           timeoutMs: 10 * 60 * 1000,
           onLine: onLine ? (line) => { if (line.text.trim()) onLine(line.text) } : undefined,
+          // Cancelling the panel job must stop the rehearsal, not just stop
+          // watching it: it holds the same 'smoke' lock the tool takes, so an
+          // orphaned run makes the next smoke/run queue behind a process the
+          // user believes they already cancelled.
+          signal,
         })
         const value = run.value
         if (value !== null && typeof value === 'object' && !Array.isArray(value)) {

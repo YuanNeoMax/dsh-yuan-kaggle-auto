@@ -40,10 +40,24 @@ export function readHostModelSelection(ctx: Ctx): HostModelSelection | undefined
   return out
 }
 
-/** Turn the host selection into engine env overrides. */
+/**
+ * Turn the host selection into engine env overrides.
+ *
+ * Only a provider-AGNOSTIC channel may take the chat box's model id. When the
+ * panel pins `llmProvider` (say 'deepseek') the engine calls that provider and
+ * does NOT fall back when it fails, so injecting the id the user happens to have
+ * selected in the chat box (an OpenAI model, a Claude model…) sent another
+ * vendor's model to a pinned endpoint: every LLM call answered 400 and the whole
+ * iteration run failed. A pinned provider with `llmModel` empty means "use that
+ * provider's own default", which is what the engine already does.
+ */
 export function hostModelEnv(settings: Settings, selection: HostModelSelection | undefined): NodeJS.ProcessEnv {
   if (!selection) return {}
   if (settings.llmBaseUrl.trim()) return {}
+  // A pinned provider owns its own model: the engine calls exactly that channel
+  // and deliberately does not fall back, so a foreign model id is a hard error,
+  // not a preference. Only 'auto' (no pin) may inherit the chat box's choice.
+  if (settings.llmProvider !== 'auto') return {}
   const env: NodeJS.ProcessEnv = {}
   if (!settings.llmModel.trim()) env.KAUTO_LLM_MODEL = selection.model
   const effort = selection.reasoningEffort ? selection.reasoningEffort.trim().toLowerCase() : ''

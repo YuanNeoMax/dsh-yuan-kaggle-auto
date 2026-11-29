@@ -47,7 +47,14 @@ describe('observation routes', () => {
   let bridge: Record<string, unknown>
 
   beforeEach(() => {
-    work = mkdtempSync(join(tmpdir(), 'observe-routes-'))
+    // Model the deployed layout: the engine is handed KAUTO_ROOT = dirname(workRoot)
+    // and writes <KAUTO_ROOT>/work/<slug>/, so a realistic workRoot is <tmp>/work
+    // and its parent is what the engine calls its root. A bare mkdtemp() as
+    // workRoot described a layout nothing ever produces (the engine would have
+    // written to <tmp>/work instead), which is why the routes could read the
+    // wrong directory while this test stayed green.
+    work = join(mkdtempSync(join(tmpdir(), 'observe-routes-')), 'work')
+    mkdirSync(work, { recursive: true })
     seed(work)
     mkdirSync(join(work, 'empty-dir'))
     const routesMap = new Map<string, RouteOptions>()

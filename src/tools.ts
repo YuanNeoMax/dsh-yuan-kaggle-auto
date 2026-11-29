@@ -69,7 +69,12 @@ function result(payload: ToolResult): ToolResult {
  * paths that assemble their payload by hand.
  */
 function stripUndefined<T>(value: T): T {
-  if (Array.isArray(value)) return value.map(stripUndefined) as unknown as T
+  // `map` keeps the length, so an `undefined` ELEMENT survived it — and a hole in
+  // an array is exactly as fatal to the lossless-JSON check as an undefined
+  // property (the whole reply is discarded). Filter at the element level.
+  if (Array.isArray(value)) {
+    return value.filter((entry) => entry !== undefined).map(stripUndefined) as unknown as T
+  }
   if (value === null || typeof value !== 'object') return value
   const out: Record<string, unknown> = {}
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
@@ -863,7 +868,14 @@ export function registerTools(reg: Reg, deps: ToolDeps): void {
       if (validFrac !== undefined) argv.push('--valid-frac', String(validFrac))
       if (typeof args.local === 'string' && args.local.trim()) argv.push('--local', args.local.trim())
       if (typeof args.model === 'string' && args.model.trim()) argv.push('--model', args.model.trim())
-      if (typeof args.target === 'string' && args.target.trim()) argv.push('--target', args.target.trim())
+      // `target` is the LABEL COLUMN name ("Survived"), which is what the schema
+      // description promises and what `prepare` takes. The engine's `run --target`
+      // is `type=float` and flows into `target_score` — the score at which to stop
+      // searching. Passing a column name there made argparse abort with
+      // "invalid float value", so a documented call never even started; a numeric
+      // column name ("1") was worse, silently becoming a stop threshold. There is
+      // no engine flag for the label column on `run`: `prepare` writes it into
+      // meta.json, so it is set there (kaggle_prepare { target }) before this.
       if (typeof args.split === 'string' && args.split.trim()) argv.push('--split', args.split.trim())
       if (args.noSkill === true) argv.push('--no-skill')
       if (args.noIntel === true) argv.push('--no-intel')

@@ -124,8 +124,17 @@ def cmd_doctor(_args) -> int:
         "note": "submit 与 run 走同一道 _pre_submit_gate，避免路径漂移",
     }
 
+    # `kapi.exe()` raises KaggleError when the configured CLI path does not exist
+    # (KAUTO_KAGGLE_CLI pointing at a stale path is a normal hand-edit mistake).
+    # Called inline inside _p() it killed the whole diagnosis before it printed
+    # anything — the exact situation doctor exists for.
+    try:
+        cli_path = kapi.exe()
+    except Exception as exc:
+        cli_path = f"解析失败：{str(exc)[:160]}"
+
     _p({
-        "kaggle_cli": kapi.exe(),
+        "kaggle_cli": cli_path,
         "kaggle_credentials": c,
         "ml_deps": deps,
         "llm": llm_info,
@@ -356,9 +365,19 @@ def _iter_checks(result: dict):
     if result.get("n_unique_values") is not None:
         kind = str(result.get("prediction_kind"))
         yield "prediction", True, f"{kind}，{result.get('n_unique_values')} 个不同取值"
+    # `official_rules_applied` is ALWAYS present — subcheck returns `{}` when no
+    # official rules were available (missing credentials, unreadable evaluation
+    # page). `is not None` therefore rendered "official-rules: PASS 应用 {} 条"
+    # for a file that was never checked against any official constraint: a PASS
+    # with no evidence behind it, which is exactly what this function exists to
+    # prevent. Say how many rules actually applied, and say it is none.
     applied = result.get("official_rules_applied")
-    if applied is not None:
-        yield "official-rules", True, f"应用 {applied} 条"
+    if isinstance(applied, dict):
+        count = len(applied)
+        if count:
+            yield "official-rules", True, f"应用 {count} 条官方规则"
+        else:
+            yield "official-rules", False, "没有应用任何官方规则（缺凭据或评测页读不到）"
 
 
 def cmd_rules(args) -> int:
@@ -891,7 +910,9 @@ def cmd_prune(args) -> int:
         "pool": n_pool,
     }
 
-    if args.dry_run:
+    # `--yes` is the explicit "really delete" switch, so it overrides the
+    # dry_run default instead of being shadowed by it.
+    if args.dry_run and not args.yes:
         for g in removable[:20]:
             print(f"          - {g.name}")
         if len(removable) > 20:
@@ -914,7 +935,16 @@ def cmd_prune(args) -> int:
         # 按"目录真的没了"计数，而不是按"我调用过 rmtree"计数 ——
         # ignore_errors=True 会把 PermissionError 静默吞掉，
         # 旧写法于是打印「已清理 N 个」，实际一个都没删。
-        size = sum(f.stat().st_size for f in g.rglob("*") if f.is_file())
+        # 大小统计必须在 try 里：`rglob`/`stat` 会抛 OSError（文件在遍历瞬间被另一个
+        # 进程或杀软删掉、被占用、权限不足），而 `main` 只接 KaggleError /
+        # SkillError / SubmissionInvalid —— 一个 OSError 就直接 traceback 退出，
+        # 前面已经删掉的目录**不会**出现在摘要里，工具层拿到的是一份空结果。
+        # 计不到大小只是少一个数字，中止整次清理才是真损失。
+        size = 0
+        try:
+            size = sum(f.stat().st_size for f in g.rglob("*") if f.is_file())
+        except OSError:
+            size = 0
         try:
             _sh.rmtree(g)
         except Exception:
@@ -1408,8 +1438,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("prune", help="清理无用的 gen_* 候选目录（保留已归档与 best）")
     p.add_argument("slug")
+    # Kept `default=True`: the DEFAULT must stay "preview only" (engine/tests/
+    # test_prune.py asserts exactly that, and it is the safe default). The bug was
+    # not the default — it was that `--yes` could never beat it, so the real-delete
+    # branch below was unreachable and `kaggle_prune { dryRun: false, confirm: true }`
+    # reported success while deleting nothing. `--yes` now overrides the default.
     p.add_argument("--dry-run", dest="dry_run", action="store_true", default=True,
-                   help="只列清单，不删除（默认行为）")
+                   help="只列清单，不删除（默认行为；加 --yes 才真删）")
     p.add_argument("--yes", action="store_true",
                    help="真正执行删除（会减少融合候选来源）")
     p.set_defaults(fn=cmd_prune)
