@@ -1,9 +1,9 @@
 # Kaggle 自动参赛插件 —— 完整交接文档
 
-> 生成时间：2026-11-21 23:05（Asia/Shanghai）
+> 生成时间：2026-11-21 23:05；最后更新：2026-11-29 12:05（Asia/Shanghai）
 > 适用对象：接手 `dsh-yuan-kaggle-auto` 的新会话 / 新维护者
 > 目标：读完本文即可知道「项目是什么、现在在哪、改哪里、怎么验、哪些坑不能踩、上一轮清理了什么」。
-> 信息来源：本仓库 `README.md` / `docs/STATUS.md` / `docs/ARCH.md` / `docs/AUDIT-FIXES.md` / `CHANGELOG.md` 的当前内容，以及 2026-11-14 至 11-21 的逐轮自审记录。
+> 信息来源：本仓库 `README.md` / `docs/STATUS.md` / `docs/ARCH.md` / `docs/AUDIT-FIXES.md` / `CHANGELOG.md` 的当前内容，以及 2026-11-14 至 11-29 的逐轮自审、rc.5 适配、观测/模型同步和 UI 改造记录。
 
 ---
 
@@ -11,9 +11,9 @@
 
 1. **会改变机器状态的命令必须先得到用户明确确认**：插件安装 / 卸载 / 重载 / 注入 / 升级、`pnpm install`、`git push`、`npm publish`、重启、驱动操作、压测。
 2. **只读操作、本地源码编辑、跑测试、本地 git commit 可直接执行**。
-3. **只做本地提交，不推送 GitHub**。当前分支 `main` 领先 `origin/main` **19 个提交**，全部未推送 —— 这是有意的，不要替用户 push。
+3. **只做本地提交，不推送 GitHub**。当前分支 `main` 领先 `origin/main` **37 个提交**，全部未推送 —— 这是有意的，不要替用户 push。
 4. 宿主重启可能让后台任务与工具回话失联；续做前先核实 `git status`、`job_list`、`get_goal`，再重试有副作用的操作。
-5. 环境：宿主 DSH 0.2.2-rc.2 / cordis 4.1.0 / schemastery 3.19.0；本会话 cwd `D:/mumu`；DSH file policy = danger-full-access；审批提示已禁用（不要设置 `sandbox_permissions`）。
+5. 环境：宿主 DSH 0.2.2-rc.5 / cordis 4.1.0 / schemastery 3.19.0；本会话 cwd `D:/mumu`；DSH file policy = danger-full-access；审批提示已禁用（不要设置 `sandbox_permissions`）。插件最低宿主版本已提升到 rc.5。
 6. 引擎解释器固定为 `D:/mumu/kaggle-auto/.venv/Scripts/python.exe`，系统 python 没有 pandas。引擎测试**必须**以 `engine/` 为 cwd 运行，否则相对夹具 `work/demo-comp` 不存在。
 
 ---
@@ -24,31 +24,31 @@
 
 一个 DSH 插件 + 内置 Python 引擎：把 Kaggle 竞赛全流程（下载 → 切分 → 基线 → LLM 迭代 → 融合 → 校验 → 提交 → 读榜分）交给 AI 自动完成；装上后点一次初始化即可用。
 
-### 1.2 关键数字（截至 2026-11-21）
+### 1.2 关键数字（截至 2026-11-29）
 
 | 项 | 值 |
 |---|---|
-| 版本 | 0.3.0 |
+| 版本 | 0.3.1 |
 | 仓库 | https://github.com/YuanNeoMax/dsh-yuan-kaggle-auto |
-| HEAD | `3ed67a8 fix: 第十六轮自审 R67 —— 提交桥接保留 stderr 失败原因` |
-| 分支 | `main`，领先 `origin/main` 19 个提交，全部未 push |
-| tag | `v0.2.0`、`v0.3.0` |
-| 宿主层 | 27 个 `kaggle_*` 工具、11 条面板路由 |
-| 引擎层 | 25 个 `engine/kauto/` 模块、23 个 CLI 子命令 |
-| TS 测试 | vitest **353 项 / 31 文件**全通过 |
+| HEAD | `777e158 fix(ui): remove native button frames from flat controls` |
+| 分支 | `main`，领先 `origin/main` 37 个提交，全部未 push |
+| tag | `v0.2.0`、`v0.3.0`（0.3.1 尚未打 tag） |
+| 宿主层 | 27 个 `kaggle_*` 工具、14 条面板路由 |
+| 引擎层 | 27 个 `engine/kauto/` 模块、23 个 CLI 子命令 |
+| TS 测试 | vitest **422 项 / 50 文件**全通过 |
 | 引擎测试 | run_all_tests.py **95 项**（91 PASS + 4 SKIP） |
 | 引擎脚本 | 100 个 `engine/tests/test_*.py`（95 项注册进 run_all_tests，其余为布局守卫与手动脚本） |
-| 构建产物 | `lib/index.js` 116.41 kB / `lib/client.js` 56.03 kB + 17 个 `.d.ts` |
+| 构建产物 | `lib/index.js` 124.66 kB / `lib/client.js` 72.37 kB + 21 个 `.d.ts` |
 | 审计修复 | 17 条审计发现 + 66 条自审修复（R1–R67）全部完成 |
 | 目标状态 | 已标记 complete（goal-665cfaf7-afe8-44c8-a12d-f38388c38f02） |
 
-### 1.3 最近一次全量验证（R67 收尾，2026-11-21）
+### 1.3 最近一次全量验证（UI 边框修复，2026-11-29）
 
 | 检查 | 结果 |
 |---|---|
 | `npx tsc -p tsconfig.json --noEmit` | exit 0，日志 0 bytes |
-| `npx vitest run` | exit 0，31 files / 353 tests 通过 |
-| `npm run build` | exit 0，Build complete（`lib/index.js` 116.41 kB / `lib/client.js` 56.03 kB） |
+| `npx vitest run` | exit 0，50 files / 422 tests 通过 |
+| `npm run build` | exit 0，Build complete（`lib/index.js` 124.66 kB / `lib/client.js` 72.37 kB） |
 | 引擎 `run_all_tests.py` | exit 0，「全部通过（95 项）」= 91 PASS + 4 SKIP |
 | `git diff --check` | exit 0 |
 | `git status --short` | 干净（提交后） |
@@ -77,7 +77,26 @@
 | `1c2561c` | R63/R64 —— 洞察指纹判据、回归运行器假红 |
 | `e7297ca` | R65 —— 候选沙箱前缀判断放行同级目录 |
 | `096ed6a` | R66 —— 提交前校验桥接吞掉 stderr 失败理由 |
-| `3ed67a8` | R67 —— 提交桥接保留 stderr 失败原因（HEAD） |
+| `3ed67a8` | R67 —— 提交桥接保留 stderr 失败原因 |
+| `20ce06d` | DSH rc.5 兼容、prompt 热重载、老版本自动升级 |
+| `a9a11b6` | Kaggle CLI 会话旁路观测与只读面板 |
+| `c357781` | Kaggle 引擎跟随宿主输入框模型选择 |
+| `ee0d6f3` | 字段校验、保存反馈与语义图标 |
+| `fa42334` | 卡片布局与 remote.settings 注入报错修复 |
+| `cc73073` | 动作/配置区域去方格化 |
+| `98a90b2` / `1a55744` / `f79e79d` | 0.3.1 构建戳、强制竖排、manifest 版本同步 |
+| `1964192` / `0b4cee7` / `55d509c` | 左对齐、OpenCode 扁平布局、字段列表竖排 |
+| `b7e5fc7` / `e817a74` | tab 分页与日志空状态 |
+| `3a1f267` / `ae7e1a4` / `777e158` | 透明背景、quiet 选择器修正、原生按钮边框清除（HEAD） |
+
+### 1.5 2026-11-29 新增能力与安装状态
+
+- **rc.5 兼容**：宿主最低版本提升到 DSH 0.2.2-rc.5；prompt 通过 `systemPrompt.section()` 的函数值 text provider 实现配置热重载；安装器比较最低版本，避免已装高版本被旧 range 降级。
+- **Kaggle CLI 会话观测**：`engine/kauto/observe.py` 旁路写 `work/<slug>/llm_session.jsonl`，记录模型、effort、prompt、response、耗时与诊断；写入失败不影响迭代。面板「观测」tab 只读展示节点与事件。
+- **模型选择同步**：每次引擎调用实时读取 `agentDefaultModel.currentSelection()`，仅注入 `KAUTO_LLM_MODEL` 与 `KAUTO_LLM_EFFORT`；不把 DSH 内部 provider id 注入引擎。手动 `llmModel` / `llmBaseUrl` 优先。
+- **设置页 UI**：改为 OpenCode 风格 tab 页面（开始/状态/查排行/观测/配置/日志）；配置字段单列一行一项；移除卡片底色与原生按钮边框；tab 仅保留下划线，主按钮与开关保留填充。
+- **宿主 CSS 坑**：运行时 UnoCSS 曾不编译 `flex-col`，原生 `button` 也保留默认边框。布局与 quiet 控件必须在 `panelCss` 用原生 CSS 强制 `display:flex`、`flex-direction:column`、`background:transparent`、`border:0`。属性选择器要写 `[data-ykg-quiet="true"]`，否则布尔 false 也会命中。
+- **桌面安装验证**：desktop profile 已通过 `package.json` bundles 与 `cordis.patch.yml` 声明式装配；重启后 `kaggle_help` / `kaggle_insights` 返回 `ok:true`。未使用 super-injector，未重复安装。Web GUI 裸地址需要鉴权，运行时 DOM 未直接检查；视觉结果仍需用户刷新设置页确认。
 
 ---
 
@@ -96,11 +115,14 @@ src/
   setup.ts       installEngine（建 venv）/ readStatus（体检）/ pipArgs
   runner.ts      引擎调用：拼 argv/env → spawn → 三档输出解析
   tools.ts       27 个 kaggle_* 工具 + invoke + fromRun + 提交门 + planRounds
-  installer.ts   一键装 ego + 逆序回滚
-  routes.ts      11 条面板 HTTP 路由 + dsh-auth 守卫 + 真 disposer
+  installer.ts   一键装 ego + 逆序回滚 + 最低宿主版本检查
+  routes.ts      14 条面板 HTTP 路由 + dsh-auth 守卫 + 真 disposer
   jobs.ts        作业日志环形缓冲（绝对序号游标）+ 回收
   slug.ts        工具边界 slug 消毒
-  prompt.ts      模型可见的能力说明
+  prompt.ts      模型可见的能力说明（section text provider 热重载）
+  host-model.ts  宿主输入框模型选择读取与环境变量映射
+  observe.ts     Kaggle CLI 会话旁路文件读取
+  observe-view.ts 观测节点/事件视图汇总
   client/        设置面板（React + UnoCSS，usePersistedState，手绘 SVG 图标）
     index.tsx    面板主组件
     icons.ts     图标（mask + currentColor）
@@ -110,7 +132,7 @@ src/
 ### 2.2 引擎层（Python）是唯一业务逻辑所在
 
 ```
-engine/kauto/       25 个模块
+engine/kauto/       27 个模块
   cli.py           23 个子命令入口与逐步编排
   kapi.py          Kaggle 语义：状态、提交直连、slug 与节点 id 校验、ROOT
   prep.py          下载 + 切分（随机/分层/时间/按组）+ schema 推断
@@ -129,7 +151,8 @@ engine/kauto/       25 个模块
   quarantine.py    外部文本随机边界隔离
   leakcheck.py     12 条静态泄漏审查
   llm.py           LLM 通道解析（DSH 网关 / our-free-model / 凭据 / ollama）
-  llmio.py         流式调用、重试、代码块提取
+  llmio.py         流式调用、重试、代码块提取、会话观测接线
+  observe.py       LLM 会话旁路落盘（llm_session.jsonl）
   _runner.py       候选执行：三层隔离、环境变量白名单、路径边界
   appcontainer.py  Windows AppContainer 原生隔离
   winjob.py        Job Object 资源限制
@@ -220,10 +243,10 @@ UI/UX（`a222c75`）：用 ui-ux-pro-max / design_recommend 选 Swiss/Minimalism
 ### 4.3 已知未做（接手可直接开工的待办）
 
 1. **`npm publish` 未执行**：包已就绪，推公共注册表不可逆，需用户明确同意；发布前查证包名可用性。
-2. **真实比赛端到端未跑**：353 + 95 项覆盖的是离线可验证部分；上传代理、Google 存储、Kaggle 评分轮询仍是测试替身之外。建议 `kauto run titanic --rounds 0 --yes --wait`（消耗一次提交配额，需用户点头）。
+2. **真实比赛端到端未跑**：422 + 95 项覆盖的是离线可验证部分；上传代理、Google 存储、Kaggle 评分轮询仍是测试替身之外。建议 `kauto run titanic --rounds 0 --yes --wait`（消耗一次提交配额，需用户点头）。
 3. **面板「查排行」UX**：现在要点「查询」才发请求；可考虑回车触发或记住上次 slug。
 4. **依赖 lockfile 策略未定**：`node_modules` 里 `@deepseek-ai/dsh-tools` 0.2.2-rc.2 / `cordis` 4.1.0 与声明一致，但 `package-lock.json` 与 pnpm 说明并存，`pnpm-lock.yaml` 未入库 —— 换机器无法逐字复现。
-5. **视觉确认需用户刷新窗口**：面板靠静态审查 + `tests/panel-contract.test.ts`（46 项）保证；宿主 Web GUI 的 ego 探测在本会话报 `dsh web authentication required`，DSH 窗口 restore 被宿主拦回。`lib/client.js` 更新后用户需刷新窗口才生效。
+5. **视觉确认需用户刷新窗口**：面板已通过 46 项契约与新增布局/透明背景/无边框测试；宿主 Web GUI 裸地址报 `dsh web authentication required`，无法直接检查运行时 DOM。`lib/client.js` 更新后用户需刷新窗口；最新截图仍有旧边框反馈时，先确认加载的是 HEAD `777e158` 对应产物。
 
 ---
 
@@ -295,7 +318,7 @@ UI/UX（`a222c75`）：用 ui-ux-pro-max / design_recommend 选 Swiss/Minimalism
 ```bash
 cd D:/mumu/dsh-yuan-kaggle-auto
 npx tsc -p tsconfig.json --noEmit        # 类型，0 错
-npx vitest run                           # 31 文件 / 353 项
+npx vitest run                           # 50 文件 / 422 项
 npm run build                            # lib/index.js + lib/client.js + lib/types/*.d.ts
 cd engine
 PYTHONIOENCODING=utf-8 "D:/mumu/kaggle-auto/.venv/Scripts/python.exe" run_all_tests.py   # 95 项（91 PASS + 4 SKIP）
@@ -310,7 +333,7 @@ git diff --check
 
 其中 `install-shape.test.ts` 与 `pack-contents.test.ts` 会真 `npm pack`：验证「装成包之后还对不对」，是仓库内测试全绿但用户装上就坏那类问题的唯一防线。
 
-**面板改动**额外人工确认：无 emoji、只用两档字重（400/500）、颜色全走语义变量、一个包围盒、状态行三列网格、reduced motion 全关、`role="alert"` 唯一。
+**面板改动**额外人工确认：无 emoji、只用两档字重（400/500）、颜色全走语义变量、tab 分页、配置字段单列一行一项、quiet 控件透明且无边框、主按钮保留填充、状态行网格、reduced motion 全关、`role="alert"` 唯一。
 
 ---
 

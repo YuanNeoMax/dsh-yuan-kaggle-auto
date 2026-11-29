@@ -234,7 +234,7 @@ engine/kauto/
 ```bash
 pnpm install
 pnpm typecheck        # tsc
-pnpm test             # vitest（TS 层，353 项）
+pnpm test             # vitest（TS 层，422 项）
 pnpm test:engine      # 引擎 Python 回归（95 项）
 pnpm build            # lib/index.js + lib/client.js + lib/types/*.d.ts
 pnpm smoke            # 用真实引擎跑 doctor + list

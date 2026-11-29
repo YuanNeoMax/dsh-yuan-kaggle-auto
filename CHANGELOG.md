@@ -6,6 +6,11 @@
 
 ### 新增
 
+- **DSH rc.5 兼容与安装升级**：最低宿主版本提升到 0.2.2-rc.5，prompt 使用 section text provider 热重载，安装器避免已装高版本被旧版本范围降级。
+- **Kaggle CLI 会话旁路观测**：记录模型、effort、prompt、response、耗时与诊断到 `work/<slug>/llm_session.jsonl`；面板「观测」tab 只读展示，写入失败不影响迭代。
+- **宿主模型选择同步**：引擎调用实时跟随输入框的 `agentDefaultModel.currentSelection()`，只注入模型与 effort；手动 LLM 配置仍优先。
+- **OpenCode 风格设置页**：开始/状态/查排行/观测/配置/日志 tab 分页，配置字段单列一行一项。
+
 - **离线进展洞察 `kaggle_insights` / `kauto insights <slug>`**：只读 `work/<slug>/` 的
   `meta.json` / `baseline.json` / `iterate.json` / `blend.json` / `submission.csv` /
   `submission_provenance.json` / `submission_receipt.json` 与预测指纹 sidecar，输出
@@ -15,6 +20,8 @@
 
 ### 修复
 
+- **设置页布局与原生按钮方框**：注入原生 CSS 强制竖排、透明背景与无边框，避免宿主 UnoCSS 未编译 `flex-col` 和原生 `button` 默认边框；quiet 属性选择器精确匹配 `true`，主按钮填充不受影响。
+- **remote.settings 严格注入报错**：改用非严格 `ctx.get("remote.settings")` 获取设置服务。
 - **洞察的指纹判据与 `write-sub` 不一致**：离线洞察曾把缺 sidecar / 指纹为
   `null` / sidecar 损坏当成「没有确证的不一致」而放行，而 `write-sub` 会
   fail-closed 地拒绝复用；并且会拿未选中的单模预测旧指纹误挡融合提交。

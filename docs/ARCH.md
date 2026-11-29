@@ -31,7 +31,7 @@ dsh-yuan-kaggle-auto/
       index.tsx         设置面板（React，无 emoji）
       icons.ts          8 个手绘 SVG 图标（currentColor 遮罩）
   engine/
-    kauto/              引擎源码（25 个模块）—— 唯一业务逻辑所在
+    kauto/              引擎源码（27 个模块）—— 唯一业务逻辑所在
     tests/              100 个测试脚本（95 项注册进 run_all_tests）
     tools/              测试依赖的开发脚本
     fixtures/           合成夹具（demo-comp / dirty-comp / lz-comp）
@@ -40,7 +40,7 @@ dsh-yuan-kaggle-auto/
     run_all_tests.py
   lib/                  构建产物（index.js + client.js），不入库
   scripts/              开发脚本（跑引擎测试 / 冒烟）
-  tests/                TypeScript 测试（vitest，353 项）
+  tests/                TypeScript 测试（vitest，422 项）
   docs/                 本文件
 ```
 
@@ -284,7 +284,7 @@ kaggle_submit { slug, confirm }        tools.ts: submitGate()
 
 ```bash
 pnpm typecheck        # tsc 两种配置都不许报错
-pnpm test             # vitest 353 项（含真实 spawn 的集成测试）
+pnpm test             # vitest 422 项（含真实 spawn 的集成测试）
 pnpm test:engine      # 引擎 95 项（含 SKIP）
 pnpm build            # lib/index.js + lib/client.js
 pnpm smoke            # 真引擎跑 doctor + list --format json

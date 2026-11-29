@@ -1,6 +1,6 @@
 # 项目现状快照
 
-> 最后更新：2026-11-15（审计 17 条 + 66 条自审修复完成；离线进展洞察 `kaggle_insights` 已对齐 fail-closed 指纹判据，回归运行器不再把普通文案误判为失败，候选沙箱写守卫改用路径边界，skillbridge.validate 保留两路输出并对致命 stderr fail-closed，skillbridge.submit 合并 stdout/stderr 回执）。
+> 最后更新：2026-11-29（rc.5 兼容、会话观测、模型同步、OpenCode 风格 tab 设置页与无边框 UI 完成；HEAD `777e158`，422 项 TS 测试与 95 项引擎测试全绿）。
 > 这份文件的用途：**新会话接手时，5 分钟读完知道现在在哪、下一步做什么**。
 > 与 `ARCH.md` 的分工：ARCH 讲"结构长什么样"，这里讲"现在什么状态"。
 
@@ -10,8 +10,8 @@
 
 | 项 | 修复前 | 修复后 |
 |---|---|---|
-| TypeScript 测试 | 231 项 | **353 项**（31 文件全通过） |
-| 构建产物 | `lib/index.js` 87 kB / `lib/client.js` 28 kB | 116.41 kB / 56.03 kB，另加 17 个 `.d.ts` |
+| TypeScript 测试 | 231 项 | **422 项**（50 文件全通过） |
+| 构建产物 | `lib/index.js` 87 kB / `lib/client.js` 28 kB | 124.66 kB / 72.37 kB，另加 21 个 `.d.ts` |
 | npm 包内容 | 417 文件 / tarball 1.05 MB（含运行产物） | **152 文件 / 531 kB**，`engine/work/` 零条目 |
 | 面板路由守卫 | 只验 cookie 名前缀 | HMAC 验签 + 过期 + Origin/Host |
 | 新增文件 | — | `src/auth.ts`、`src/slug.ts`、`tsconfig.types.json`、`engine/kauto/quarantine.py`、`engine/tests/test_candidate_env.py`、`engine/tests/test_quarantine.py`、`engine/tests/test_archive_node_path.py`、`tests/slug.test.ts`、`tests/panel-contract.test.ts`、`docs/AUDIT-FIXES.md` |
@@ -31,16 +31,16 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | **0.3.0** |
+| 版本 | **0.3.1** |
 | 提交 | 本地领先 `origin/main`（审计与自审修复均未 push；不写死数字，逐条看 `git log --oneline`） |
 | tag | `v0.2.0`、`v0.3.0` |
 | 仓库 | https://github.com/YuanNeoMax/dsh-yuan-kaggle-auto |
-| TypeScript 测试 | **353 项**通过（31 文件） |
+| TypeScript 测试 | **422 项**通过（50 文件） |
 | 引擎 Python 测试 | **95 项**全绿（91 PASS + 4 SKIP） |
-| 引擎模块 | 25 个 |
+| 引擎模块 | 27 个 |
 | CLI 子命令 | 23 个 |
 | `kaggle_*` 工具 | 27 个 |
-| 构建产物 | `lib/index.js` 116.41 kB / `lib/client.js` 56.03 kB，加 17 个 `.d.ts` |
+| 构建产物 | `lib/index.js` 124.66 kB / `lib/client.js` 72.37 kB，加 21 个 `.d.ts` |
 
 四项验证命令（提交前必跑）：
 
@@ -60,16 +60,16 @@ src/            宿主层（TS）—— 只做装配，不含 Kaggle 语义
   runner.ts       引擎调用 + 三档输出解析
   tools.ts        27 个工具 + invoke + fromRun + 提交门 + planRounds
   installer.ts    一键装可选组件 + 逆序回滚
-  routes.ts       10 条面板路由
+  routes.ts       14 条面板路由
   jobs.ts         作业日志环形缓冲
   client/         设置面板（React，无 emoji，图标手绘）
 engine/         引擎层（Py）—— 唯一业务逻辑所在
-  kauto/          25 个模块
+  kauto/          27 个模块
   tests/          100 个测试脚本（95 项注册进 run_all_tests，其余是布局守卫与手动脚本）
   fixtures/       合成夹具（可入库）
   work/ data/     运行产物（不入库）
 docs/ARCH.md    架构与维护指南（结构、坑、改动清单）
-tests/          TS 测试（31 个文件）
+tests/          TS 测试（50 个文件）
 ```
 
 ## 已完成的能力（相对 0.1.0 的增量）
@@ -104,7 +104,7 @@ npm login && npm publish --access public
 
 ### 2. 真实比赛端到端未跑
 
-当前 353 + 95 项测试覆盖的都是**离线可验证**的部分。真实提交会走到
+当前 422 + 95 项测试覆盖的都是**离线可验证**的部分。真实提交会走到
 测试替身覆盖不到的地方：上传代理、Google 存储、Kaggle 评分轮询。
 
 建议用 `titanic`（每日 10 次配额）跑一遍：
