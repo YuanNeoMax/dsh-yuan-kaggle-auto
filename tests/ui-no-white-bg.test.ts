@@ -14,7 +14,8 @@ const css = panel.slice(panel.indexOf('const panelCss'), panel.indexOf('function
 describe('panel: no white button backgrounds', () => {
   it('forces transparent backgrounds for tabs, cards and quiet buttons in CSS', () => {
     for (const hook of ['data-ykg-tab', 'data-ykg-card', 'data-ykg-quiet']) {
-      expect(css, 'missing transparent rule for ' + hook).toMatch(new RegExp('\\[' + hook + '\\][^{]*\\{[^}]*background:transparent'))
+      const sel = hook === 'data-ykg-quiet' ? '\\[data-ykg-quiet="true"\\]' : '\\[' + hook + '\\]'
+      expect(css, 'missing transparent rule for ' + hook).toMatch(new RegExp(sel + '[^{]*\\{[^}]*background:transparent'))
     }
   })
   it('marks non-primary buttons as quiet while keeping primary filled', () => {
