@@ -296,8 +296,9 @@ const panelCss = [
   '[data-ykg-sections],[data-ykg-actions],[data-ykg-optional]{display:flex;flex-direction:column}',
   // Buttons get justify-content:center from the host reset; without a utility
   // engine compiling justify-start/text-left the card text centers (m02081).
-  // The host reset paints native <button> with an opaque fill; quiet controls must override it (m02297).
-  '[data-ykg-tab],[data-ykg-card],[data-ykg-quiet="true"]{background:transparent}',
+  // The host reset gives native <button> an opaque fill and a visible frame;
+  // quiet controls must override both (m02297).
+  '[data-ykg-tab],[data-ykg-card],[data-ykg-quiet="true"]{background:transparent;border:0}',
   '[data-ykg-card]{justify-content:flex-start;text-align:left}',
   '[data-ykg-card] > span:last-child{flex:1;min-width:0}',
   '[data-ykg-section-title]{display:flex;gap:.5rem;align-items:baseline;flex-wrap:wrap;margin-bottom:.5rem}',
@@ -305,6 +306,7 @@ const panelCss = [
   // each config field is one row with label left and control right (user m02112).
   // Plain CSS because the host utility compiler may not ship these classes (m02006).
   '[data-ykg-tabs]{display:flex;flex-wrap:wrap}',
+  '[data-ykg-tab]{border:0}',
   '[data-ykg-tab]{border-bottom:2px solid transparent;padding:.35rem .75rem}',
   '[data-ykg-tab][aria-selected=true]{border-bottom-color:var(--dsw-alias-button-primary-fill)}',
   '[data-ykg-sections] > section + section{border-top:1px solid var(--dsw-elevation-stroke-color)}',
@@ -980,6 +982,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
             </select>
             <button
               type="button"
+              data-ykg-quiet="true"
               onClick={() => void fetchObsSlugs()}
               className="rounded-md border border-line px-2.5 py-1.5 text-sm text-label hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
@@ -987,6 +990,7 @@ function Section({ ctx }: { ctx: ClientContext }): React.ReactElement {
             </button>
             <button
               type="button"
+              data-ykg-quiet={!obsFollowing}
               aria-pressed={obsFollowing}
               onClick={() => setObsFollowing((v) => !v)}
               className={'rounded-md border px-2.5 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ' +
@@ -1475,6 +1479,7 @@ function Field(props: {
           />
           <button
             type="button"
+            data-ykg-quiet="true"
             aria-pressed={revealed}
             disabled={props.disabled}
             onClick={() => setRevealed((previous) => !previous)}

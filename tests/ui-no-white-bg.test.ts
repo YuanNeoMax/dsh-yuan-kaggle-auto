@@ -21,4 +21,16 @@ describe('panel: no white button backgrounds', () => {
   it('marks non-primary buttons as quiet while keeping primary filled', () => {
     expect(panel).toContain('data-ykg-quiet={variant !== \'primary\'}')
   })
+  it('clears native button frames while keeping the tab underline', () => {
+    expect(css).toMatch(/\[data-ykg-card\][^{]*\{[^}]*border:0/)
+    expect(css).toMatch(/\[data-ykg-quiet="true"\][^{]*\{[^}]*border:0/)
+    const resetAt = css.indexOf('[data-ykg-tab]{border:0')
+    const underlineAt = css.indexOf('[data-ykg-tab]{border-bottom:2px')
+    expect(resetAt).toBeGreaterThan(-1)
+    expect(underlineAt).toBeGreaterThan(resetAt)
+  })
+  it('marks hand-written secondary controls as quiet', () => {
+    expect(panel).toContain('data-ykg-quiet="true"')
+    expect(panel).toContain('data-ykg-quiet={!obsFollowing}')
+  })
 })
