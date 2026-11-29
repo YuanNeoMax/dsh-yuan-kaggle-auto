@@ -2,7 +2,74 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/)；版本语义遵循 [SemVer](https://semver.org/)。
 
-## [Unreleased]
+> **关于 0.0.1**：这是本仓库的第一个 GitHub Release。此前打过 `v0.2.0` / `v0.3.0` 两个
+> 内部里程碑 tag（0.3.0 之后一直是 0.3.1 未发版）。按发布者的要求，本次对外版本号取
+> `0.0.1`，低于上述历史 tag —— 因此**不要**用版本号大小判断新旧，请以日期与该版本
+> 说明为准；本节的修复内容晚于 0.3.0。
+
+## [0.0.1] - 2026-11-29
+
+### 修复（2026-11-29 代码审查，27 条）
+
+> 这一轮是对全部 38 个未推送提交的一次独立审查（5 个正确性视角 + 清理 + 约定，按文件分片并行），
+> 每条都在改动前后对着源码复现过。下面按「会让功能静默失效」到「语义不一致」排列。
+
+- **`kaggle_prune` 永远删不掉任何东西**：引擎 `--dry-run` 是 `store_true` 且
+  `default=True`，`if args.dry_run:` 在 `--yes` 之前无条件 return，于是
+  `kaggle_prune({dryRun:false, confirm:true})` 只预演却回 `{ok:true, dryRun:false}`，
+  报告「删成功」而磁盘未动。改为 `if args.dry_run and not args.yes:` —— 保留「默认预演」
+  这个安全默认（`test_prune.py` 断言它），只让 `--yes` 覆盖。
+- **任何用临时文件的候选都被判 buggy**：`_runner.py` 新增的 `os.open` 守卫覆盖了
+  `tempfile.mkstemp()`，而宿主 `%TEMP%` 不在 `gen/`、`work/` 白名单内，抛
+  `PermissionError` / `No usable temporary directory`；同文件注释却声称「临时目录不用管」。
+  现在 `TEMP/TMP/TMPDIR` 指向 `gen/.tmp`（容器路径一并覆盖，否则 AppContainer 拿到的是
+  未被授权的 `%LOCALAPPDATA%\Temp`）。
+- **Kaggle CLI 故障被当成「没有比赛」**：`kapi.list_competitions` 两处
+  `except KaggleError: rows = []`，使 `kauto doctor` 里解释 SSL/代理的 `except` 成为死代码、
+  `entered_state()` 把网络故障说成「slug 不在列表里」。改为仅在两种格式都失败时抛出首个错误，
+  并用 `csv_ok` 区分「调用成功但空结果」。
+- **面板的失败/成功提示渲染在读者不在的那一页**：`role="alert"` 被移进
+  `activeTab === 'start'` 分支，`notice` 只在日志页；于是在配置页保存失败、任何页刷新失败、
+  任务轮询失败时屏幕上一片安静，`errorRef.focus()` 也因节点未挂载而空转。改为在页签之外
+  渲染一处 alert + 一处结论行，日志页只保留「运行中」，避免重复播报。
+- **`127.0.0.1.attacker.tld` 被判定为 loopback**：`isLoopbackHostname` 用前缀正则
+  `/^127\./`，DNS 重绑定域名因此走通 loopback 短路 + Origin 自比；叠加降级放行即可
+  自助伪造 cookie 打管理路由。改为要求真正的 IPv4 四段且首段为 127。
+- **LAN 绑定时所有面板路由 401**：`bind?.host !== hostUrl.host` 拿无端口的绑定地址比带端口的
+  Host，永不相等，而 `trustedHosts` 在 `src/` 中无任何写入方。改为比较 `hostname`，
+  并为 `0.0.0.0` / `::` 增加「Host 必须是 IP 字面量」通道（重绑定只能用域名发起）。
+- **降级路径等于「名字即凭证」**：读不到 secret 时只做结构校验就 `return true`。
+  收紧为仅本机回环请求放行，其余拒绝并记录降级原因。
+- **每个路由的 disposer 被丢弃**：`(options) => { server.register?.(options) }` 是块体箭头，
+  `disposers` 永远为空，插件重载后旧 handler 继续用死 bridge 应答。改为透传返回值。
+- **观测增量刷新冻结节点表**：服务端每次全量重读 `journal.json`/`iterate.json`，客户端却在
+  增量分支用缓存覆盖 `nodes`/`trials`，新节点与最终 CV 永不出现。只合并 events。
+- **观测页读的是引擎不写的目录**：路由读 `workRoot`，引擎写 `dirname(workRoot)/work`，
+  自定义工作目录下面板空白且无提示。统一按引擎落点推导；测试夹具同步改成真实布局。
+- **序数编码列被报成频次编码**：`cat` 同时含 ordinal 列，`categorical_freq` 与
+  `baseline.json.categorical_encoded_as_freq` 因此撒谎，而这份报告正是喂给下一轮 LLM 的
+  列体检。抽出 `freq_cols`。
+- **`kaggle_run --target 'Survived'` 直接崩**：引擎 `run --target` 是 `type=float`（停止阈值），
+  宿主 `target` 的文档语义是标签列。去掉这条错误映射。
+- **续行告警被当成比赛记录**：`_parse_competition_csv` 只跳过 `Warning:` 首行，而版本告警是
+  三行且第二行含逗号，`{'ref':'(installed: 1.8.4)'}` 混进列表并污染 `entered_state`。
+  改为按真正的表头 `ref,` 判据整块跳过。
+- **取消任务只停止了轮询**：`smoke` / `install-ego` 的任务签名没有接收 `AbortSignal`，
+  点「取消」只是把 job 标完、子进程继续跑到结束并占着 `smoke` 锁。现在两者都透传 signal。
+- **取消结果被当成成功**：`/job/cancel` 对未知或已结束任务返回 `{ok:true, cancelled:false}`，
+  面板不读响应体就写「已请求取消」。现在区分 401 / 被拒绝 / 无可取消。
+- **轮询失败原因被超时文案覆盖**：`!payload.ok` 分支 `break` 后 `settled` 仍为 false，
+  紧接着被「已轮询 20 分钟」覆盖，真实原因（如 `no such job`）消失。
+- **数字字段永远显示「未保存」**：编辑器写入 string，`draftFrom` 保留 number，
+  严格比较恒不等；改回原值也挂着保存条。改为规范化比较。
+- **日志不跟随尾部**：贴底滚动的 effect 只依赖 `log`，而 `<pre>` 只在日志页挂载，
+  切回该页时停在最旧一行。依赖里加入当前页签。
+- **杂项**：`slug`/`node` 正则 `$` 放行尾换行（`work/titanic\n/`）；`headerValue` 对数组只取
+  `[0]` 会丢掉会话 cookie；`stripUndefined` 用 `map` 无法删除数组里的 `undefined`；
+  `NO_PROXY || '*'` 在继承值时不强制哨兵；`hostModelEnv` 在 pin 了 provider 时仍注入输入框
+  模型 id（跨厂商 model id 必然 400）；`journal.load` 跳过坏节点却留下孤立边并在下次
+  `save()` 永久删掉它；`prune` 的 `size` 在 `try` 外会中途 traceback；路由把任意
+  `TypeError` 当 400，掩盖服务端缺陷。
 
 ### 新增
 

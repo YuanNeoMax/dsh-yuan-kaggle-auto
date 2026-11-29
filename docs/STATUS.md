@@ -31,9 +31,9 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | **0.3.1** |
+| 版本 | **0.0.1** |
 | 提交 | 本地领先 `origin/main`（审计与自审修复均未 push；不写死数字，逐条看 `git log --oneline`） |
-| tag | `v0.2.0`、`v0.3.0` |
+| tag | `v0.0.1`（本次发布）；历史上打过 v0.2.0 / v0.3.0 |
 | 仓库 | https://github.com/YuanNeoMax/dsh-yuan-kaggle-auto |
 | TypeScript 测试 | **422 项**通过（50 文件） |
 | 引擎 Python 测试 | **95 项**全绿（91 PASS + 4 SKIP） |
