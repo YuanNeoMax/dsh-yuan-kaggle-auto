@@ -28,16 +28,16 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 0.3.1 |
+| 版本 | 0.0.1 |
 | 仓库 | https://github.com/YuanNeoMax/dsh-yuan-kaggle-auto |
-| HEAD | `777e158 fix(ui): remove native button frames from flat controls` |
-| 分支 | `main`，领先 `origin/main` 37 个提交，全部未 push |
-| tag | `v0.2.0`、`v0.3.0`（0.3.1 尚未打 tag） |
+| HEAD | 见 `git log -1`（本文不写死提交号，避免每轮文档自身提交后立即过时） |
+| 分支 | `main`，已与 `origin/main` 同步 |
+| tag | `v0.0.1`（首个且唯一） |
 | 宿主层 | 27 个 `kaggle_*` 工具、14 条面板路由 |
 | 引擎层 | 27 个 `engine/kauto/` 模块、23 个 CLI 子命令 |
 | TS 测试 | vitest **422 项 / 50 文件**全通过 |
 | 引擎测试 | run_all_tests.py **95 项**（91 PASS + 4 SKIP） |
-| 引擎脚本 | 100 个 `engine/tests/test_*.py`（95 项注册进 run_all_tests，其余为布局守卫与手动脚本） |
+| 引擎脚本 | 101 个 `engine/tests/test_*.py`（95 项注册进 run_all_tests，其余为布局守卫与手动脚本） |
 | 构建产物 | `lib/index.js` 124.66 kB / `lib/client.js` 72.37 kB + 21 个 `.d.ts` |
 | 审计修复 | 17 条审计发现 + 66 条自审修复（R1–R67）全部完成 |
 | 目标状态 | 已标记 complete（goal-665cfaf7-afe8-44c8-a12d-f38388c38f02） |
@@ -84,7 +84,7 @@
 | `ee0d6f3` | 字段校验、保存反馈与语义图标 |
 | `fa42334` | 卡片布局与 remote.settings 注入报错修复 |
 | `cc73073` | 动作/配置区域去方格化 |
-| `98a90b2` / `1a55744` / `f79e79d` | 0.3.1 构建戳、强制竖排、manifest 版本同步 |
+| `98a90b2` / `1a55744` / `f79e79d` | 构建戳、强制竖排、manifest 版本同步 |
 | `1964192` / `0b4cee7` / `55d509c` | 左对齐、OpenCode 扁平布局、字段列表竖排 |
 | `b7e5fc7` / `e817a74` | tab 分页与日志空状态 |
 | `3a1f267` / `ae7e1a4` / `777e158` | 透明背景、quiet 选择器修正、原生按钮边框清除（HEAD） |

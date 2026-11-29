@@ -32,8 +32,8 @@
 | 项 | 值 |
 |---|---|
 | 版本 | **0.0.1** |
-| 提交 | 本地领先 `origin/main`（审计与自审修复均未 push；不写死数字，逐条看 `git log --oneline`） |
-| tag | `v0.0.1`（本次发布）；历史上打过 v0.2.0 / v0.3.0 |
+| 提交 | 已与 `origin/main` 同步（审计与自审修复已推送并随 `v0.0.1` 发布） |
+| tag | `v0.0.1` —— 首个也是唯一的发布 tag |
 | 仓库 | https://github.com/YuanNeoMax/dsh-yuan-kaggle-auto |
 | TypeScript 测试 | **422 项**通过（50 文件） |
 | 引擎 Python 测试 | **95 项**全绿（91 PASS + 4 SKIP） |
@@ -72,7 +72,7 @@ docs/ARCH.md    架构与维护指南（结构、坑、改动清单）
 tests/          TS 测试（50 个文件）
 ```
 
-## 已完成的能力（相对 0.1.0 的增量）
+## 已完成的能力（首个版本 0.0.1 的全部能力）
 
 - **离线演练** `kauto smoke` / `kaggle_smoke` / 面板「跑通演练」：
   用包内夹具真跑 prepare→baseline→write-sub→validate，不联网不消耗配额
@@ -100,7 +100,7 @@ npm login && npm publish --access public
 ```
 
 发布前需查证 `dsh-yuan-kaggle-auto` 名字未被占用
-（0.1.0 时查过是空的，但已过很久）。
+（首个版本发布前查过是空的，但已过很久）。
 
 ### 2. 真实比赛端到端未跑
 
